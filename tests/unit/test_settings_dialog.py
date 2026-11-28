@@ -1,5 +1,7 @@
 """ Unit-tests for settings_dialog.py module entities """
 
+import pytest
+
 # modules under test
 from settings_dialog import SettingsDialog
 
@@ -130,3 +132,29 @@ def test_settings_dialog_save_settings(setup_settings_data, qtbot):
     # pylint: disable=protected-access
     settings.save_settings()
     assert settings.get_settings() == setup_settings_data
+
+@pytest.mark.parametrize("drawstyle", ["auto", "steps", "lines"])
+# pylint: disable-next=unused-argument
+def test_settings_dialog_drawstyle(setup_settings_data, drawstyle, qtbot):
+    """
+    Unit-tests for the draw style setting of SettingsDialog
+
+    Step 0: Instantiate a SettingsDialog object with 'drawstyle'
+    Step 1: Check that the draw style selector shows 'drawstyle'
+    Step 2: Call SettingsDialog.save_settings() and check that 'drawstyle' is
+        kept
+    Step 3: Select each draw style, call SettingsDialog.save_settings() and
+        check that the selected draw style is saved
+    """
+    setup_settings_data.appearance.drawstyle = drawstyle
+    settings = SettingsDialog(setup_settings_data)
+    # pylint: disable=protected-access
+    assert settings._ui.drawStyleSelectorBox.currentText() == drawstyle
+
+    settings.save_settings()
+    assert settings.get_settings().appearance.drawstyle == drawstyle
+
+    for selected in ("auto", "steps", "lines"):
+        settings._ui.drawStyleSelectorBox.setCurrentText(selected)
+        settings.save_settings()
+        assert settings.get_settings().appearance.drawstyle == selected

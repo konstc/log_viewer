@@ -47,7 +47,7 @@
          <x>10</x>
          <y>40</y>
          <width>461</width>
-         <height>141</height>
+         <height>171</height>
         </rect>
        </property>
        <property name="title">
@@ -59,7 +59,7 @@
           <x>10</x>
           <y>31</y>
           <width>201</width>
-          <height>105</height>
+          <height>135</height>
          </rect>
         </property>
         <layout class="QVBoxLayout" name="verticalLayout">
@@ -133,6 +133,35 @@
              <item>
               <property name="text">
                <string>2.0</string>
+              </property>
+             </item>
+            </widget>
+           </item>
+           <item row="3" column="0">
+            <widget class="QLabel" name="label_13">
+             <property name="text">
+              <string>Draw style:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="3" column="1">
+            <widget class="QComboBox" name="drawStyleSelectorBox">
+             <property name="toolTip">
+              <string>steps: a value is held until the next sample, lines: samples are connected with straight lines, auto: steps for J1939 dumps, lines for CSV</string>
+             </property>
+             <item>
+              <property name="text">
+               <string>auto</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>steps</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>lines</string>
               </property>
              </item>
             </widget>

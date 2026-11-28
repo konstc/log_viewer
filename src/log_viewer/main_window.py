@@ -695,7 +695,8 @@ class MainWindow(QMainWindow):
                     self._settings["plot"]["linestyle"],
                     self._settings["plot"]["linewidth"],
                     self._settings["plot"]["marker"],
-                    self._settings["plot"]["use_mpl_toolbar"]
+                    self._settings["plot"]["use_mpl_toolbar"],
+                    self._settings["plot"]["drawstyle"]
                 ),
                 SimpleCsvSettings(
                     self._settings["simple_csv"]["delimiter"],
@@ -717,6 +718,7 @@ class MainWindow(QMainWindow):
             self._settings["plot"]["linestyle"] = ret.appearance.linestyle
             self._settings["plot"]["linewidth"] = ret.appearance.linewidth
             self._settings["plot"]["marker"] = ret.appearance.marker
+            self._settings["plot"]["drawstyle"] = ret.appearance.drawstyle
             self._settings["plot"]["use_mpl_toolbar"] = \
                                                  ret.appearance.use_mpl_toolbar
             self._settings["plot"]["cursor"]["style"] = \
@@ -760,7 +762,8 @@ class MainWindow(QMainWindow):
                     self._settings["plot"]["use_mpl_toolbar"],
                     self._settings["plot"]["cursor"]["style"],
                     self._settings["plot"]["cursor"]["width"],
-                    self._settings["plot"]["cursor"]["color"]
+                    self._settings["plot"]["cursor"]["color"],
+                    drawstyle=self._settings["plot"]["drawstyle"]
                 )
                 title = pwin.windowTitle()
 

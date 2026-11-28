@@ -1,6 +1,7 @@
 """ Plot window module """
 
 import enum
+from typing import Literal
 
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, \
@@ -16,6 +17,11 @@ from PyQt6.QtWidgets import QHeaderView, QMenu, QSplitter, QTreeWidget, \
 from .exceptions import PlotterInvalidData
 from .plotter_utils import prepare_merged_plot, get_plot_minmax, get_plot_rms
 from .toolbar import PlotterToolbar
+
+DRAWSTYLES = {
+    "steps": ("steps-post", "ffill"),
+    "lines": ("default", "linear"),
+}
 
 class PlotProperty(enum.Enum):
     """
@@ -170,7 +176,8 @@ class PlotWindow(QWidget):
                  plotstyle: str = "default",
                  linestyle: str = "solid",
                  linewidth: float = 1.0,
-                 marker: str = "none") -> None:
+                 marker: str = "none",
+                 drawstyle: Literal["steps", "lines"] = "lines") -> None:
         """
         :param plot_set: Set of plot dataframes grouped by axes, e.g.
             [[df1, df2, df3]] - set of 3 dataframes on single axes,
@@ -187,7 +194,14 @@ class PlotWindow(QWidget):
         :param linestyle: Linestyle for plot lines
         :param linewidth: Width of plot lines
         :param marker: Marker style
+        :param drawstyle: "steps" to hold each sample until the next one
+            (markers stay at the samples), "lines" to connect samples with
+            straight lines
         """
+
+        if drawstyle not in DRAWSTYLES:
+            raise ValueError(f"Unknown drawstyle: {drawstyle}")
+        mpl_drawstyle, fill = DRAWSTYLES[drawstyle]
 
         super().__init__()
 
@@ -213,11 +227,12 @@ class PlotWindow(QWidget):
                     ax=ax,
                     lw=linewidth,
                     linestyle=linestyle,
+                    drawstyle=mpl_drawstyle,
                     grid=True,
                     marker=marker
                 )
 
-        self.plot_points = prepare_merged_plot(plot_set)
+        self.plot_points = prepare_merged_plot(plot_set, fill)
 
         self.canvas = FigureCanvasQTAgg(fig)
         self.canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)

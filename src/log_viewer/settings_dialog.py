@@ -27,6 +27,7 @@ class AppearanceSettings:
     linewidth: float = 1.0
     marker: bool = False
     use_mpl_toolbar: bool = False
+    drawstyle: str = "auto"
 
 @dataclass
 class SimpleCsvSettings:
@@ -105,6 +106,10 @@ class SettingsDialog(QDialog):
 
         self._ui.enableMarkersBox.setChecked(
             self._settings.appearance.marker
+        )
+
+        self._ui.drawStyleSelectorBox.setCurrentText(
+            self._settings.appearance.drawstyle
         )
 
         self._ui.cursorStyleSelectorBox.setCurrentText(
@@ -307,6 +312,8 @@ class SettingsDialog(QDialog):
         )
         self._settings.appearance.marker = \
                                           self._ui.enableMarkersBox.isChecked()
+        self._settings.appearance.drawstyle = \
+                                    self._ui.drawStyleSelectorBox.currentText()
         self._settings.appearance.use_mpl_toolbar = \
                                        self._ui.enableMplToolbarBox.isChecked()
         self._settings.appearance.cursor.style = \

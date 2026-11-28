@@ -7,8 +7,10 @@ import pytest
 from PyQt6.QtCore import Qt, QMimeData, QPoint, QPointF, QUrl
 from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, \
                         QKeySequence
-from PyQt6.QtWidgets import QAbstractItemView, QApplication, QFileDialog, \
-                            QListWidget, QMessageBox
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, \
+                            QFileDialog, QListWidget, QMessageBox
+
+from plotter import PlotterPlotError
 
 # modules under test
 from main_window import MainWindow, PlotItemList, path_from_mime
@@ -793,3 +795,39 @@ def test_drop_text_into_filter(window, open_calls, qtbot):
     assert filter_edit.text() == "speed"
     qtbot.wait(10)
     assert not open_calls
+
+def test_main_window_drawstyle(opened_window, monkeypatch):
+    """
+    Unit-test for the draw style setting of MainWindow
+
+    Step 0: Open the settings dialog, check that it gets the current draw
+        style and accept it with "steps" draw style
+    Step 1: Check that the draw style is saved for the user
+    Step 2: Plot all signals and check that the draw style is passed to the
+        plotter
+    """
+    # pylint: disable=protected-access
+    received = []
+    def accepted_dialog(settings):
+        received.append(settings.appearance.drawstyle)
+        settings.appearance.drawstyle = "steps"
+        return SimpleNamespace(exec=lambda: QDialog.DialogCode.Accepted,
+                               get_settings=lambda: settings)
+    monkeypatch.setattr("settings_dialog.SettingsDialog", accepted_dialog)
+
+    opened_window.settings_dialog_open()
+    assert received == ["auto"]
+    assert opened_window._settings["plot"]["drawstyle"] == "steps"
+    user_settings = json.loads(
+        get_user_settings_path().read_text(encoding="utf-8")
+    )
+    assert user_settings["plot"]["drawstyle"] == "steps"
+
+    plot_calls = []
+    def plot(*_args, **kwargs):
+        plot_calls.append(kwargs)
+        raise PlotterPlotError
+    opened_window._plotter.plot = plot
+    opened_window._plot_items.select_all()
+    opened_window.plot()
+    assert [call["drawstyle"] for call in plot_calls] == ["steps"]

@@ -1,12 +1,22 @@
 """ Plotter extra utils module """
 
+from typing import Literal
+
 import numpy as np
 import pandas as pd
 
-def prepare_merged_plot(plot_set: list[list[pd.DataFrame]]) -> pd.DataFrame:
+def prepare_merged_plot(plot_set: list[list[pd.DataFrame]],
+                        fill: Literal["linear", "ffill"] = "linear"
+                        ) -> pd.DataFrame:
     """
-    Merges a set of dataframes into one
+    Merges a set of dataframes into one. Values of a series at timestamps of
+    other series are filled according to 'fill':
+    - "linear": linearly interpolated between the neighbouring samples;
+    - "ffill": the last sample is held until the next one (sample-and-hold).
+    Values before the first sample of a series stay NaN in both cases.
     """
+    if fill not in ("linear", "ffill"):
+        raise ValueError(f"Unknown fill method: {fill}")
     if plot_set:
         m_plot = None
         for plots in plot_set:
@@ -24,10 +34,10 @@ def prepare_merged_plot(plot_set: list[list[pd.DataFrame]]) -> pd.DataFrame:
                             right_on=plot.columns[0])
                     )
         if not m_plot is None:
-            return (m_plot
-                .sort_values(m_plot.columns[0], ignore_index=True)
-                .interpolate(method="linear", axis="index")
-            )
+            m_plot = m_plot.sort_values(m_plot.columns[0], ignore_index=True)
+            if fill == "ffill":
+                return m_plot.ffill()
+            return m_plot.interpolate(method="linear", axis="index")
     return pd.DataFrame([])
 
 def get_plot_minmax(m_plot_df: pd.DataFrame, label: str) -> tuple[str, str]:
