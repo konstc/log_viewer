@@ -4,6 +4,7 @@ import os
 
 import pytest
 import pandas as pd
+from PyQt6.QtWidgets import QMessageBox
 
 from settings_dialog import AppearanceSettings, CursorSettings, SettingsData, \
                             SimpleCsvSettings, J1939DumpSettings
@@ -16,6 +17,44 @@ def isolate_user_settings(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "appdata"))
+
+class MessageBoxes:
+    """
+    Non-blocking replacement of the modal QMessageBox static functions. Keeps
+    the shown messages and answers questions with 'answer'
+    """
+
+    def __init__(self) -> None:
+        self.shown: list[tuple[str, str]] = []
+        self.answer = QMessageBox.StandardButton.No
+
+    def kinds(self) -> list[str]:
+        """
+        Gets the kinds of the shown messages ("warning", "question", ...)
+        """
+        return [kind for kind, _ in self.shown]
+
+    def stub(self, kind: str):
+        """
+        Gets a replacement of QMessageBox.'kind'() static function
+        """
+        def show(_parent, _title, text, *_args, **_kwargs):
+            self.shown.append((kind, text))
+            if kind == "question":
+                return self.answer
+            return QMessageBox.StandardButton.Ok
+        return show
+
+@pytest.fixture
+def message_boxes(monkeypatch):
+    """
+    Replace modal message boxes with non-blocking stubs, otherwise they block
+    the test forever. Returns the MessageBoxes with the shown messages
+    """
+    boxes = MessageBoxes()
+    for kind in ("information", "warning", "critical", "question"):
+        monkeypatch.setattr(QMessageBox, kind, boxes.stub(kind))
+    return boxes
 
 @pytest.fixture
 def setup_plot_item_list():

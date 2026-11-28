@@ -12,6 +12,7 @@ import tempfile
 
 import jsonschema
 from PyQt6 import QtGui
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from exceptions import LogViewerInvalidConfig
@@ -45,6 +46,22 @@ def setup_logging() -> None:
                             filename=Path(tempfile.gettempdir()) / "debug.log",
                             filemode="w", format=log_format)
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """
+    Parses the command line arguments 'argv'
+    """
+    parser = argparse.ArgumentParser(
+        description="GUI tool for viewing various types of logs"
+    )
+    parser.add_argument("--version",
+                        action="version",
+                        version=__version__,
+                        help="Print version information and exit")
+    parser.add_argument("file",
+                        nargs="?",
+                        help="Log file to open at startup")
+    return parser.parse_args(argv)
+
 def show_instead_of_splash(widget: QWidget) -> None:
     """
     Shows 'widget' and closes the splash screen shown by the PyInstaller
@@ -65,16 +82,7 @@ if __name__ == "__main__":
     setup_logging()
     setup_matplotlib_cache()
 
-    parser = argparse.ArgumentParser(
-        description="GUI tool for viewing various types of logs",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter
-    )
-    parser.add_argument("--version",
-                        action="version",
-                        version=__version__,
-                        help="Print version information and exit")
-
-    args = parser.parse_args()
+    args = parse_args(sys.argv[1:])
 
     app = QApplication([])
     app.setWindowIcon(
@@ -84,6 +92,10 @@ if __name__ == "__main__":
     try:
         window = MainWindow()
         show_instead_of_splash(window)
+        if args.file:
+            # Open in the event loop: a modal dialog of the import must be
+            # shown over the window, after the splash screen is closed
+            QTimer.singleShot(0, lambda: window.open_path(args.file))
         sys.exit(app.exec())
     except (LogViewerInvalidConfig,
             json.decoder.JSONDecodeError,

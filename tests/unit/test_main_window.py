@@ -1,15 +1,19 @@
 """ Unit-tests for main_window.py module entities """
 
+import json
 from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeySequence
-from PyQt6.QtWidgets import QAbstractItemView, QListWidget
+from PyQt6.QtCore import Qt, QMimeData, QPoint, QPointF, QUrl
+from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, \
+                        QKeySequence
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QFileDialog, \
+                            QListWidget, QMessageBox
 
 # modules under test
-from main_window import MainWindow, PlotItemList
+from main_window import MainWindow, PlotItemList, path_from_mime
 from toolbar import PlotMode
+from utils import get_user_settings_path
 
 SIGNALS = ["CAN0.SA0.PDU2.GE0.EEC1.EngineSpeed",
            "CAN0.SA0.PDU2.GE0.EEC1.EngineTorque",
@@ -356,3 +360,436 @@ def test_main_window_filter_focus(opened_window, qtbot):
     # the list is sorted by name: PDU1 goes before PDU2
     assert TSC1[0] in current.text()
     assert not list_widget.selectedItems()
+
+DB_WARNING = "No database configured"
+SWITCH_QUESTION = "This file requires J1939 dump decoder mode. Switch mode?"
+
+def write_csv(path, columns: list[str]) -> str:
+    """
+    Writes a CSV file 'path' with ';' delimiter, timestamp and 'columns'.
+    Returns the path as a string
+    """
+    rows = [";".join(["timestamp"] + columns)]
+    rows += [";".join([str(idx)] * (len(columns) + 1)) for idx in range(3)]
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return str(path)
+
+def mime_with_urls(*urls: QUrl) -> QMimeData:
+    """
+    Gets QMimeData with the dragged 'urls'
+    """
+    mime = QMimeData()
+    mime.setUrls(list(urls))
+    return mime
+
+def local_mime(*paths) -> QMimeData:
+    """
+    Gets QMimeData with the dragged local files 'paths'
+    """
+    return mime_with_urls(*(QUrl.fromLocalFile(str(path)) for path in paths))
+
+def text_mime(text: str) -> QMimeData:
+    """
+    Gets QMimeData with the dragged plain 'text'
+    """
+    mime = QMimeData()
+    mime.setText(text)
+    return mime
+
+def local_path(path) -> str:
+    """
+    Gets 'path' in the form returned by QUrl.toLocalFile()
+    """
+    return QUrl.fromLocalFile(str(path)).toLocalFile()
+
+@pytest.mark.parametrize("make_mime, expected", [
+    (lambda tmp: local_mime(tmp / "trace.blf"), "trace.blf"),
+    (lambda tmp: local_mime(tmp / "LOG.CSV"), "LOG.CSV"),
+    (lambda tmp: local_mime(tmp / "a.csv", tmp / "b.csv"), None),
+    (lambda tmp: mime_with_urls(QUrl("https://example.com/a.csv")), None),
+    (lambda tmp: local_mime(tmp / "notes.txt"), None),
+    (lambda tmp: local_mime(tmp / "csv"), None),
+    (lambda tmp: text_mime(str(tmp / "a.csv")), None),
+    (lambda tmp: QMimeData(), None),
+    (lambda tmp: None, None),
+], ids=["supported", "upper-case", "several", "not-local", "unsupported",
+        "no-extension", "text", "empty", "none"])
+# pylint: disable-next=unused-argument
+def test_path_from_mime(make_mime, expected, tmp_path, qtbot):
+    """
+    Unit-test for path_from_mime(): a path is returned only for a single local
+    file with an extension supported in any mode
+    """
+    path = path_from_mime(make_mime(tmp_path))
+    if expected is None:
+        assert path is None
+    else:
+        assert path == local_path(tmp_path / expected)
+
+@pytest.fixture(name="window")
+def fixture_window(qtbot):
+    """
+    MainWindow with no file opened
+    """
+    window = MainWindow()
+    qtbot.addWidget(window)
+    return window
+
+def opened_names(window: MainWindow) -> list[str]:
+    """
+    Gets the names of plot items of the file opened in 'window'
+    """
+    return shown_items(window._plot_items) # pylint: disable=protected-access
+
+def opened_file(window: MainWindow) -> str | None:
+    """
+    Gets the path of the file opened in 'window', None if no file is opened
+    """
+    # pylint: disable-next=protected-access
+    return window._file if window._ready else None
+
+def test_open_path_csv(window, tmp_path, monkeypatch, message_boxes):
+    """
+    Unit-test for opening a CSV file in Simple CSV reader mode by open_path()
+
+    Step 0: Write a CSV file with ';' delimiter
+    Step 1: Open it by a path relative to the current directory
+    Step 2: Check that the absolute path is opened, the list of signals is
+        filled and no messages are shown
+    """
+    path = write_csv(tmp_path / "signals.csv", ["speed", "torque"])
+    monkeypatch.chdir(tmp_path)
+
+    assert window.open_path("signals.csv")
+    assert opened_file(window) == path
+    assert opened_names(window) == ["speed", "torque"]
+    assert count_text(window) == "Shown 2 of 2 · selected 0"
+    assert window._ui.actionClose.isEnabled() # pylint: disable=protected-access
+    assert not message_boxes.shown
+
+def test_open_path_replaces_opened(window, tmp_path, message_boxes):
+    """
+    Unit-test for open_path() when a file is already opened
+
+    Step 0: Open a CSV file and type a filter
+    Step 1: Open another CSV file
+    Step 2: Check that it replaces the first one and the filter is cleared
+    """
+    first = write_csv(tmp_path / "first.csv", ["speed", "torque"])
+    second = write_csv(tmp_path / "second.csv", ["current"])
+    assert window.open_path(first)
+    window._ui.filterEdit.setText("speed") # pylint: disable=protected-access
+
+    assert window.open_path(second)
+    assert opened_file(window) == second
+    assert opened_names(window) == ["current"]
+    assert window._ui.filterEdit.text() == "" # pylint: disable=protected-access
+    assert not message_boxes.shown
+
+def test_open_path_not_found(window, tmp_path, message_boxes):
+    """
+    Unit-test for open_path() with a file which does not exist
+
+    Step 0: Open a not existing file and check that a warning is shown and
+        nothing is opened
+    Step 1: Open a CSV file, then a not existing file again
+    Step 2: Check that the CSV file stays opened
+    """
+    missing = str(tmp_path / "missing.csv")
+    assert not window.open_path(missing)
+    assert message_boxes.kinds() == ["warning"]
+    assert missing in message_boxes.shown[0][1]
+    assert opened_file(window) is None
+    assert window._file == "" # pylint: disable=protected-access
+
+    path = write_csv(tmp_path / "signals.csv", ["speed"])
+    assert window.open_path(path)
+    assert not window.open_path(missing)
+    assert message_boxes.kinds() == ["warning", "warning"]
+    assert opened_file(window) == path
+    assert opened_names(window) == ["speed"]
+
+@pytest.mark.parametrize("name, content, kind", [
+    ("empty.csv", b"", "critical"),
+    ("notes.txt", b"text", "warning"),
+    ("folder.csv", None, "warning"),
+], ids=["empty-csv", "unsupported", "folder"])
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def test_open_path_failed(window, tmp_path, message_boxes, name, content, kind):
+    """
+    Unit-test for open_path() with files which cannot be opened in any mode:
+    an empty CSV, an unsupported extension, a folder
+
+    Step 0: Try to open the file
+    Step 1: Check that an error is shown, no mode switch is offered, nothing
+        is opened and the application does not crash
+    """
+    path = tmp_path / name
+    if content is None:
+        path.mkdir()
+    else:
+        path.write_bytes(content)
+
+    assert not window.open_path(path)
+    assert message_boxes.kinds() == [kind]
+    assert opened_file(window) is None
+
+def test_open_path_switch_mode_declined(window, tmp_path, message_boxes):
+    """
+    Unit-test for open_path() with a J1939 dump in Simple CSV reader mode
+    when the mode switch is declined
+
+    Step 0: Open a CSV file
+    Step 1: Open a .blf file and answer No to the mode switch question
+    Step 2: Check that the mode and the settings are not changed and the CSV
+        file stays opened
+    """
+    csv_path = write_csv(tmp_path / "signals.csv", ["speed"])
+    blf_path = tmp_path / "trace.blf"
+    blf_path.write_bytes(b"LOGG")
+    assert window.open_path(csv_path)
+
+    message_boxes.answer = QMessageBox.StandardButton.No
+    assert not window.open_path(blf_path)
+    assert message_boxes.shown == [("question", SWITCH_QUESTION)]
+    # pylint: disable-next=protected-access
+    assert window._settings["mode"] == "simple_csv"
+    assert not get_user_settings_path().exists()
+    assert opened_file(window) == csv_path
+
+def test_open_path_switch_mode_accepted(window, tmp_path, message_boxes):
+    """
+    Unit-test for open_path() with a J1939 dump in Simple CSV reader mode
+    when the mode switch is accepted, but no database is configured
+
+    Step 0: Open a CSV file
+    Step 1: Open a .blf file and answer Yes to the mode switch question
+    Step 2: Check that the mode is switched and saved, the CSV file is closed
+        and the database warning is shown
+    """
+    csv_path = write_csv(tmp_path / "signals.csv", ["speed"])
+    blf_path = tmp_path / "trace.blf"
+    blf_path.write_bytes(b"LOGG")
+    assert window.open_path(csv_path)
+
+    message_boxes.answer = QMessageBox.StandardButton.Yes
+    assert not window.open_path(blf_path)
+    assert message_boxes.kinds() == ["question", "warning"]
+    assert DB_WARNING in message_boxes.shown[1][1]
+    # pylint: disable=protected-access
+    assert window._settings["mode"] == "j1939_dump"
+    assert window._status_mode.text() == "Mode: J1939 dump decoder"
+    # pylint: enable=protected-access
+    saved = json.loads(get_user_settings_path().read_text(encoding="utf-8"))
+    assert saved["mode"] == "j1939_dump"
+    assert opened_file(window) is None
+    assert not opened_names(window)
+
+def test_open_path_csv_in_j1939_mode(window, tmp_path, message_boxes):
+    """
+    Unit-test for open_path() with a CSV file in J1939 dump decoder mode: it
+    is opened in the current mode without the mode switch question
+
+    Step 0: Switch to J1939 dump decoder mode without databases
+    Step 1: Open a CSV file and check that only the database warning is shown
+    """
+    window._settings["mode"] = "j1939_dump" # pylint: disable=protected-access
+    path = write_csv(tmp_path / "signals.csv", ["speed"])
+
+    assert not window.open_path(path)
+    assert message_boxes.kinds() == ["warning"]
+    assert DB_WARNING in message_boxes.shown[0][1]
+
+@pytest.fixture(name="file_dialog")
+def fixture_file_dialog(monkeypatch):
+    """
+    Replaces the modal file dialog with a stub. Returns a namespace with the
+    path to select ("" cancels the dialog) and the shown filters
+    """
+    dialog = SimpleNamespace(path="", filters=[])
+
+    def get_open_file_name(_parent, _caption, _directory, file_filter):
+        dialog.filters.append(file_filter)
+        return dialog.path, file_filter
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", get_open_file_name)
+    return dialog
+
+def test_file_open_replaces_opened(window, tmp_path, file_dialog,
+                                   message_boxes):
+    """
+    Unit-test for File->Open when a file is already opened
+
+    Step 0: Check that File->Open is enabled with no file opened
+    Step 1: Open a CSV file in the file dialog and check that File->Open stays
+        enabled
+    Step 2: Cancel the file dialog and check that the file stays opened
+    Step 3: Open another CSV file in the file dialog and check that it
+        replaces the first one
+    """
+    action_open = window._ui.actionOpen # pylint: disable=protected-access
+    first = write_csv(tmp_path / "first.csv", ["speed"])
+    second = write_csv(tmp_path / "second.csv", ["current"])
+    assert action_open.isEnabled()
+
+    file_dialog.path = first
+    action_open.trigger()
+    assert opened_file(window) == first
+    assert action_open.isEnabled()
+
+    file_dialog.path = ""
+    action_open.trigger()
+    assert opened_file(window) == first
+
+    file_dialog.path = second
+    action_open.trigger()
+    assert opened_file(window) == second
+    assert opened_names(window) == ["current"]
+    assert action_open.isEnabled()
+    assert file_dialog.filters == ["CSV (*.csv)"] * 3
+    assert not message_boxes.shown
+
+def test_file_open_filters(window, file_dialog, message_boxes):
+    """
+    Unit-test for the filters of the file dialog in both modes
+
+    Step 0: Open the file dialog in Simple CSV reader mode
+    Step 1: Open the file dialog in J1939 dump decoder mode without and with
+        a database
+    Step 2: Check the filters and that the dialog is not shown without a
+        database
+    """
+    window.file_open()
+    # pylint: disable=protected-access
+    window._settings["mode"] = "j1939_dump"
+    window.file_open()
+    window._settings["j1939_dump"]["db"] = ["dbc/example_db.dbc"]
+    # pylint: enable=protected-access
+    window.file_open()
+
+    assert file_dialog.filters == [
+        "CSV (*.csv)",
+        "J1939-CAN dump file (*.asc *.blf *.csv *.log)",
+    ]
+    assert message_boxes.kinds() == ["warning"]
+    assert DB_WARNING in message_boxes.shown[0][1]
+
+def drag_events(mime: QMimeData,
+                actions=Qt.DropAction.CopyAction | Qt.DropAction.MoveAction):
+    """
+    Gets drag enter, drag move and drop events dragging 'mime' with Shift key
+    held, so that the move action is proposed if it is possible. The events
+    do not own 'mime': the caller must keep a reference to it
+    """
+    args = (actions, mime, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier)
+    return (QDragEnterEvent(QPoint(1, 1), *args),
+            QDragMoveEvent(QPoint(1, 1), *args),
+            QDropEvent(QPointF(1, 1), *args))
+
+def send_drag(target, mime: QMimeData) -> tuple:
+    """
+    Drags and drops 'mime' over 'target' widget. QApplication passes the
+    events ignored by 'target' to its parents. Returns the sent events
+    """
+    events = drag_events(mime)
+    for event in events:
+        QApplication.sendEvent(target, event)
+    return events
+
+@pytest.fixture(name="open_calls")
+def fixture_open_calls(window, monkeypatch):
+    """
+    Replaces open_path() of the window with a stub. Returns the list of paths
+    it was called with
+    """
+    calls = []
+    monkeypatch.setattr(window, "open_path", calls.append)
+    return calls
+
+@pytest.mark.parametrize("widget", ["listWidget", "filterEdit", "statusbar"])
+def test_drop_file(window, open_calls, tmp_path, qtbot, widget):
+    """
+    Unit-test for dropping a file over the window, its list of plot items and
+    the signal filter
+
+    Step 0: Enable the signal filter as if a file was opened
+    Step 1: Drag and drop a CSV file over the widget with Shift key held, so
+        that the move action is proposed. Like some file managers, the drag
+        source provides the path as a text too, which the filter accepts
+    Step 2: Check that the drop is accepted as a copy (a move would make the
+        file manager delete the file) and the filter text is not changed
+    Step 3: Check that the file is opened after the drop is finished
+    """
+    # pylint: disable=protected-access
+    filter_edit = window._ui.filterEdit
+    target = getattr(window._ui, widget)
+    # pylint: enable=protected-access
+    filter_edit.setEnabled(True)
+    if widget == "listWidget":
+        target = target.viewport()
+    path = tmp_path / "signals.csv"
+
+    mime = local_mime(path)
+    mime.setText(str(path))
+    events = send_drag(target, mime)
+    assert events[0].proposedAction() == Qt.DropAction.MoveAction
+    for event in events:
+        assert event.isAccepted(), event
+        assert event.dropAction() == Qt.DropAction.CopyAction
+    assert not open_calls
+    assert filter_edit.text() == ""
+    qtbot.waitUntil(lambda: open_calls == [local_path(path)])
+
+@pytest.mark.parametrize("make_mime", [
+    lambda tmp: local_mime(tmp / "a.csv", tmp / "b.csv"),
+    lambda tmp: local_mime(tmp / "notes.txt"),
+    lambda tmp: mime_with_urls(QUrl("https://example.com/a.csv")),
+    lambda tmp: QMimeData(),
+], ids=["several", "unsupported", "not-local", "empty"])
+def test_drop_rejected(window, open_calls, tmp_path, qtbot, make_mime):
+    """
+    Unit-test for dragging data which cannot be opened over the window
+
+    Step 0: Drag the data over the list of plot items
+    Step 1: Check that the drag enter, drag move and drop events are ignored
+    Step 2: Check that nothing is opened
+    """
+    mime = make_mime(tmp_path)
+    events = drag_events(mime)
+    # pylint: disable-next=protected-access
+    QApplication.sendEvent(window._ui.listWidget.viewport(), events[0])
+    window.dragMoveEvent(events[1])
+    window.dropEvent(events[2])
+    for event in events:
+        assert not event.isAccepted(), event
+    qtbot.wait(10)
+    assert not open_calls
+
+def test_drop_move_only(window, open_calls, tmp_path, qtbot):
+    """
+    Unit-test for dragging a file which the drag source allows only to move:
+    the drag is ignored, since the source would delete the file
+    """
+    mime = local_mime(tmp_path / "signals.csv")
+    events = drag_events(mime, actions=Qt.DropAction.MoveAction)
+    window.dragEnterEvent(events[0])
+    window.dropEvent(events[2])
+    assert not events[0].isAccepted()
+    assert not events[2].isAccepted()
+    qtbot.wait(10)
+    assert not open_calls
+
+def test_drop_text_into_filter(window, open_calls, qtbot):
+    """
+    Unit-test for dragging a text over the signal filter: the window does not
+    handle it, so the filter accepts the text as before
+    """
+    filter_edit = window._ui.filterEdit # pylint: disable=protected-access
+    filter_edit.setEnabled(True)
+    mime = text_mime("speed")
+    events = send_drag(filter_edit, mime)
+    assert all(event.isAccepted() for event in events)
+    assert filter_edit.text() == "speed"
+    qtbot.wait(10)
+    assert not open_calls
