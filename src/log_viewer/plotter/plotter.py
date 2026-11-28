@@ -416,6 +416,7 @@ class J1939DumpPlotter(BasePlotter):
         if self._open_progress == LogOpenProgress.OPEN_NOT_STARTED:
             # Select the reader
             _, ext = os.path.splitext(self._filename)
+            ext = ext.lower()
             if ext == ".log":
                 self._reader = can.CanutilsLogReader(self._filename)
             elif ext == ".asc":

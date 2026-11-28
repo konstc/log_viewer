@@ -5,14 +5,15 @@
 # pylint: disable=import-outside-toplevel
 
 import logging
+import os
 from functools import lru_cache
 from math import ceil
 
 from jsonschema import validate
 from PyQt6.QtCore import pyqtSlot, Qt, QEvent, QItemSelection, \
-                         QItemSelectionModel, QRectF, QSize, QTimer
-from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap, \
-                        QShortcut, QTextDocument
+                         QItemSelectionModel, QMimeData, QRectF, QSize, QTimer
+from PyQt6.QtGui import QAction, QColor, QDropEvent, QIcon, QKeySequence, \
+                        QPixmap, QShortcut, QTextDocument
 from PyQt6.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, \
                             QListWidgetItem, QMainWindow, QMessageBox, \
                             QStyledItemDelegate, QStyle, QStyleOptionViewItem
@@ -22,6 +23,71 @@ from settings_schema import APP_SETTINGS_SCHEMA
 from signal_filter import compile_filter
 from toolbar import PlotMode
 from utils import get_icons_path, load_settings, save_settings
+
+# Extensions of the files opened in each application mode, in lower case. A
+# file whose extension belongs only to another mode is opened after switching
+# to that mode
+MODE_EXTENSIONS = {
+    "simple_csv": (".csv",),
+    "j1939_dump": (".asc", ".blf", ".csv", ".log"),
+}
+
+# Extensions of the files which can be opened in any of the modes
+SUPPORTED_EXTENSIONS = tuple(sorted({ext for exts in MODE_EXTENSIONS.values()
+                                     for ext in exts}))
+
+MODE_NAMES = {
+    "simple_csv": "Simple CSV reader",
+    "j1939_dump": "J1939 dump decoder",
+}
+
+_FILE_TYPE_NAMES = {
+    "simple_csv": "CSV",
+    "j1939_dump": "J1939-CAN dump file",
+}
+
+def _file_extension(path: str) -> str:
+    """
+    Gets the extension of the file 'path' in lower case
+    """
+    return os.path.splitext(path)[1].lower()
+
+def _file_dialog_filter(mode: str) -> str:
+    """
+    Gets the filter of the file dialog for the files of 'mode' mode
+    """
+    patterns = " ".join("*" + ext for ext in MODE_EXTENSIONS[mode])
+    return f"{_FILE_TYPE_NAMES[mode]} ({patterns})"
+
+def path_from_mime(mime: QMimeData | None) -> str | None:
+    """
+    Gets the path of the file dragged with 'mime' data if it is a single local
+    file with an extension supported in any mode, otherwise None
+    """
+    if mime is None or not mime.hasUrls():
+        return None
+    urls = mime.urls()
+    if len(urls) != 1 or not urls[0].isLocalFile():
+        return None
+    path = urls[0].toLocalFile()
+    if _file_extension(path) not in SUPPORTED_EXTENSIONS:
+        return None
+    return path
+
+def _accept_file_drag(event: QDropEvent) -> str | None:
+    """
+    Accepts the drag and drop 'event' if it carries a file to open, ignores it
+    otherwise. Returns the path of the file
+    """
+    path = path_from_mime(event.mimeData())
+    if path is None or not event.possibleActions() & Qt.DropAction.CopyAction:
+        event.ignore()
+        return None
+    # The file is only read. Accepting the move action, proposed when Shift is
+    # held, would make the drag source (e.g. a file manager) delete the file
+    event.setDropAction(Qt.DropAction.CopyAction)
+    event.accept()
+    return path
 
 class PlotItemList:
     """
@@ -251,7 +317,9 @@ class PlotItemDelegate(QStyledItemDelegate):
         self.initStyleOption(options, index)
         return _html_size(options.text)
 
-class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
+# Public methods include the overrided Qt event handlers
+# pylint: disable-next=too-many-instance-attributes,too-many-public-methods
+class MainWindow(QMainWindow):
     """
     LogViewer's main window
     """
@@ -278,8 +346,13 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
         self._ui.listWidget.setItemDelegate(delegate)
         self._plot_items = PlotItemList([], self._ui.listWidget)
 
+        # A file can be dropped anywhere in the window: the list does not
+        # accept drops, so they are passed to the window
+        self.setAcceptDrops(True)
+
         # Signal filter setup
-        # Escape and Down keys are handled in eventFilter().
+        # Escape and Down keys and files dragged over the filter are handled in
+        # eventFilter().
         self._ui.filterEdit.installEventFilter(self)
         self._filter_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
         self._count_timer = QTimer(self)
@@ -351,7 +424,6 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
         """
         Updates all QActions according to current application state
         """
-        self._ui.actionOpen.setEnabled(not self._ready)
         self._ui.actionRefresh.setEnabled(self._ready)
         self._ui.actionClose.setEnabled(self._ready)
         self._ui.actionPlot.setEnabled(self._ready)
@@ -374,12 +446,9 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
         Updates application widgets according to current application mode
         """
         # Update statusbar
-        if self._settings["mode"] == "simple_csv":
-            self._status_mode.setText("Mode: Simple CSV reader")
-        elif self._settings["mode"] == "j1939_dump":
-            self._status_mode.setText("Mode: J1939 dump decoder")
-        else:
-            self._status_mode.setText("Mode: unknown")
+        self._status_mode.setText(
+            "Mode: " + MODE_NAMES.get(self._settings["mode"], "unknown")
+        )
 
         # Update plot items: the current filter applies to the added ones
         self._plot_items.clear()
@@ -443,7 +512,8 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
                     self._plotter.open()
                     self._ready = True
                     logging.info("Successfully opened: %s", self._file)
-                except PlotterInitError as err:
+                # pandas raises ValueError subclasses for malformed files
+                except (PlotterInitError, OSError, ValueError) as err:
                     logging.error(err, exc_info=True)
                     QMessageBox.critical(None, "Critical error", str(err))
             elif self._settings["mode"] == "j1939_dump":
@@ -471,41 +541,107 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
         save_settings(self._settings)
         logging.info("Changed application configuration")
 
+    def __settings_changed(self, mode_changed: bool) -> None:
+        """
+        Saves the changed application settings and updates the window. If the
+        mode is changed, the file opened in the previous mode is closed
+        """
+        self.__save_settings()
+        if mode_changed and self._ready:
+            self.file_close()
+        else:
+            self.__update()
+
+    def __database_configured(self) -> bool:
+        """
+        Checks that the databases are configured if the current mode requires
+        them, otherwise warns that the file opening is cancelled
+        """
+        if self._settings["mode"] != "j1939_dump" or \
+           self._settings["j1939_dump"]["db"]:
+            return True
+        QMessageBox.warning(
+            self,
+            "Warning",
+            "No database configured. File opening is cancelled. "
+            "Please add .dbc files in "
+            "Application -> Settings -> "
+            "J1939 dump decoder -> Database setup.",
+            QMessageBox.StandardButton.Ok
+        )
+        return False
+
+    def __select_mode(self, path: str) -> bool:
+        """
+        Checks that the file 'path' can be opened in the current mode. If its
+        extension belongs to another mode, asks to switch to it. Returns True
+        if the file can be opened in the (switched) current mode
+        """
+        ext = _file_extension(path)
+        if ext in MODE_EXTENSIONS.get(self._settings["mode"], ()):
+            return True
+
+        modes = [mode for mode, exts in MODE_EXTENSIONS.items() if ext in exts]
+        if not modes:
+            logging.warning("Unsupported file type: %s", path)
+            QMessageBox.warning(
+                self,
+                "Warning",
+                f"Unsupported file type:\n{path}\n\n"
+                f"Supported file types: {', '.join(SUPPORTED_EXTENSIONS)}",
+                QMessageBox.StandardButton.Ok
+            )
+            return False
+
+        answer = QMessageBox.question(
+            self,
+            "Switch mode",
+            f"This file requires {MODE_NAMES[modes[0]]} mode. Switch mode?"
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._settings["mode"] = modes[0]
+        self.__settings_changed(mode_changed=True)
+        return True
+
+    def open_path(self, path: str | os.PathLike[str]) -> bool:
+        """
+        Opens the file 'path' according to the current application mode
+        instead of the opened file. Used by the file dialog, the command line
+        and drag and drop. Plot windows of the closed file stay opened.
+        Returns True if the file is opened
+        """
+        path = os.path.abspath(path)
+        if not os.path.isfile(path):
+            logging.warning("File not found: %s", path)
+            QMessageBox.warning(self, "Warning", f"File not found:\n{path}",
+                                QMessageBox.StandardButton.Ok)
+            return False
+        if not self.__select_mode(path) or not self.__database_configured():
+            return False
+
+        if self._ready:
+            self.file_close()
+        self._file = path
+        self.__import()
+        self.__update()
+        return self._ready
+
     @pyqtSlot()
     def file_open(self) -> None:
         """
         Performs select and open file according to current application mode
         """
-        if self._settings["mode"] == "simple_csv":
-            self._file, _ = QFileDialog.getOpenFileName(
-                None,
-                "Open log-file",
-                "./",
-                "CSV (*.csv)"
-            )
-        elif self._settings["mode"] == "j1939_dump":
-            if self._settings["j1939_dump"]["db"]:
-                self._file, _ = QFileDialog.getOpenFileName(
-                    None,
-                    "Open log-file",
-                    "./",
-                    "J1939-CAN dump file (*.asc *.blf *.csv *.log)"
-                )
-            else:
-                self._file = ""
-                QMessageBox.warning(
-                    self,
-                    "Warning",
-                    "No database configured. File opening is cancelled. " 
-                    "Please add .dbc files in "
-                    "Application -> Settings -> "
-                    "J1939 dump decoder -> Database setup.",
-                    QMessageBox.StandardButton.Ok
-                )
-        else:
-            self._file = ""
-        self.__import()
-        self.__update()
+        if not self.__database_configured():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            None,
+            "Open log-file",
+            "./",
+            _file_dialog_filter(self._settings["mode"])
+        )
+        if path:
+            self.open_path(path)
 
     @pyqtSlot()
     def file_refresh(self) -> None:
@@ -598,11 +734,7 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
             self._settings["j1939_dump"]["asc_rel_timestamp"] = \
                                                    ret.j1939_dump.rel_timestamp
             self._settings["j1939_dump"]["db"] = ret.j1939_dump.databases
-            self.__save_settings()
-            if mode_changed and self._ready:
-                self.file_close()
-            else:
-                self.__update()
+            self.__settings_changed(mode_changed)
 
     @pyqtSlot()
     def plot(self) -> None:
@@ -738,14 +870,42 @@ class MainWindow(QMainWindow): # pylint: disable=too-many-instance-attributes
     def eventFilter(self, watched, event): # pylint: disable=invalid-name
         """
         Overrided eventFilter() from QObject: in the signal filter Escape
-        clears it and Down moves the focus to the list
+        clears it and Down moves the focus to the list. Dragged files and
+        links are not typed into the filter: the ignored drag enter event is
+        passed to the window
         """
-        if watched is self._ui.filterEdit and \
-           event.type() == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Escape:
-                self._ui.filterEdit.clear()
-                return True
-            if event.key() == Qt.Key.Key_Down:
-                self.__focus_list()
+        if watched is self._ui.filterEdit:
+            if event.type() == QEvent.Type.KeyPress:
+                if event.key() == Qt.Key.Key_Escape:
+                    self._ui.filterEdit.clear()
+                    return True
+                if event.key() == Qt.Key.Key_Down:
+                    self.__focus_list()
+                    return True
+            elif event.type() == QEvent.Type.DragEnter and \
+                 event.mimeData().hasUrls():
+                event.ignore()
                 return True
         return super().eventFilter(watched, event)
+
+    def dragEnterEvent(self, event): # pylint: disable=invalid-name
+        """
+        Overrided dragEnterEvent() from QWidget: accepts a file to open
+        """
+        _accept_file_drag(event)
+
+    def dragMoveEvent(self, event): # pylint: disable=invalid-name
+        """
+        Overrided dragMoveEvent() from QWidget: accepts a file to open
+        """
+        _accept_file_drag(event)
+
+    def dropEvent(self, event): # pylint: disable=invalid-name
+        """
+        Overrided dropEvent() from QWidget: opens the dropped file after the
+        drop is finished. A modal dialog shown while handling the drop would
+        block the drag source (e.g. the file manager)
+        """
+        path = _accept_file_drag(event)
+        if path is not None:
+            QTimer.singleShot(0, lambda: self.open_path(path))
