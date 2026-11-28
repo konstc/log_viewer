@@ -5,6 +5,7 @@
         "linestyle": "solid",
         "linewidth": 1.0,
         "marker": false,
+        "drawstyle": "auto",
         "use_mpl_toolbar": false,
         "cursor": {
             "style": "dashed",

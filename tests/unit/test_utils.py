@@ -4,12 +4,16 @@ import json
 import os
 import sys
 
+from jsonschema import ValidationError, validate
 import pytest
+
+from settings_schema import APP_SETTINGS_SCHEMA
 
 # modules under test
 from exceptions import LogViewerInvalidConfig
-from utils import get_cache_path, get_log_path, get_user_settings_path, \
-                  load_settings, save_settings, setup_matplotlib_cache
+from utils import get_cache_path, get_default_settings_path, get_log_path, \
+                  get_user_settings_path, load_settings, save_settings, \
+                  setup_matplotlib_cache
 
 DEFAULT_SETTINGS = {
     "mode": "simple_csv",
@@ -86,6 +90,32 @@ def test_load_save_settings(default_settings):
     with pytest.raises(LogViewerInvalidConfig,
                        match=str(get_user_settings_path()).replace("\\", "\\\\")):
         load_settings()
+
+def test_load_settings_without_drawstyle():
+    """
+    Unit-test for load_settings with the user settings saved by a version
+    without the "drawstyle" setting
+
+    Step 0: Save the shipped default settings without "plot"."drawstyle" and
+        with a changed line width as the user settings
+    Step 1: Check that such settings are rejected by the schema as is
+    Step 2: Check that the loaded settings get the default "auto" draw style,
+        keep the user's line width and pass the schema validation
+    """
+    with open(get_default_settings_path(), "r",
+              encoding="utf-8") as settings_file:
+        old_settings = json.load(settings_file)
+    del old_settings["plot"]["drawstyle"]
+    old_settings["plot"]["linewidth"] = 2.0
+    save_settings(old_settings)
+
+    with pytest.raises(ValidationError):
+        validate(old_settings, APP_SETTINGS_SCHEMA)
+
+    loaded = load_settings()
+    assert loaded["plot"]["drawstyle"] == "auto"
+    assert loaded["plot"]["linewidth"] == 2.0
+    validate(loaded, APP_SETTINGS_SCHEMA)
 
 def test_get_cache_path(tmp_path, monkeypatch):
     """

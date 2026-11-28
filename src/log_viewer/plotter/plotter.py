@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 import enum
 import os
 import tempfile
+from typing import Literal
 
 import can
 import cantools
@@ -28,6 +29,8 @@ class BasePlotter(ABC):
     """
 
     TIMESTAMP_DEFAULT = "timestamp"
+    # Drawstyle used by plot() for drawstyle="auto"
+    DEFAULT_DRAWSTYLE: Literal["steps", "lines"] = "lines"
 
     def __init__(self,
                  filename: os.PathLike[str]) -> None:
@@ -84,12 +87,22 @@ class BasePlotter(ABC):
              use_mpl_toolbar: bool = False,
              cursor_style: str = "dashed",
              cursor_width: float = 0.5,
-             cursor_color: str = "red") -> PlotWindow:
+             cursor_color: str = "red",
+             drawstyle: Literal["auto", "steps", "lines"] = "auto"
+             ) -> PlotWindow:
         """
         Performs plotting
+
+        :param drawstyle: "steps", "lines" or "auto" for DEFAULT_DRAWSTYLE of
+            the plotter. Spectrum is always drawn with lines.
         """
         if not self._opened:
             raise PlotterPlotError
+
+        if spectrum:
+            drawstyle = "lines"
+        elif drawstyle == "auto":
+            drawstyle = self.DEFAULT_DRAWSTYLE
 
         plot_set = []
         for pvars in vars_set:
@@ -121,13 +134,17 @@ class BasePlotter(ABC):
             plotstyle=plotstyle,
             linestyle=linestyle,
             linewidth=linewidth,
-            marker=marker
+            marker=marker,
+            drawstyle=drawstyle
         )
 
 class SimpleCsvPlotter(BasePlotter):
     """
     Plotter to plot CSV data
     """
+
+    # CSV columns are usually sampled values of continuous signals
+    DEFAULT_DRAWSTYLE = "lines"
 
     def __init__(self,
                  filename: os.PathLike[str],
@@ -266,6 +283,7 @@ class J1939DumpPlotter(BasePlotter):
     PDU2_TEMPLATE = "{can}SA{sa}.PDU2.GE{ge}.{msg}"
     BUFFER_ROWS = 1024
     BATCH_FRAMES = 1000
+    DEFAULT_DRAWSTYLE = "steps"
 
     def __init__(self,
                  filename: os.PathLike[str],

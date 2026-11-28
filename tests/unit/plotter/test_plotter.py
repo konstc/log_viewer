@@ -104,6 +104,73 @@ def test_plotter_spectrum(setup_simple_csv_file, monkeypatch):
     assert np.allclose(spectrum["freqs"], freqs)
     assert np.allclose(spectrum["sig1"], expected)
 
+def open_plotter(kind: str, request) -> tuple[BasePlotter, str]:
+    """
+    Opens a plotter of 'kind' ("csv" or "j1939") with a small file. Returns
+    the opened plotter and the name of a signal to plot
+    """
+    if kind == "csv":
+        plotter = SimpleCsvPlotter(
+            request.getfixturevalue("setup_simple_csv_file"),
+            ";", "timestamp", {}
+        )
+        var = "sig1"
+    else:
+        path = str(request.getfixturevalue("tmp_path") / "dump.csv")
+        pd.DataFrame([{
+            "timestamp": idx, "arbitration_id": "0xdf00064",
+            "extended": 1, "remote": 0, "error": 0, "dlc": 2,
+            "data": base64.b64encode(bytes([idx % 4, 0])).decode()
+        } for idx in range(10)]).to_csv(path, index=False)
+        plotter = J1939DumpPlotter(path, ["dbc/example_db.dbc"])
+        var = "SA100.PDU2.GE0.ExampleMessageRx.RxSignal1"
+    while plotter.open() == LogOpenProgress.OPEN_IN_PROGRESS:
+        pass
+    return plotter, var
+
+@pytest.mark.parametrize("kind, spectrum, drawstyle, expected", [
+    ("csv",   False, "auto",  "default"),
+    ("csv",   False, "steps", "steps-post"),
+    ("csv",   False, "lines", "default"),
+    ("j1939", False, "auto",  "steps-post"),
+    ("j1939", False, "steps", "steps-post"),
+    ("j1939", False, "lines", "default"),
+    ("csv",   True,  "steps", "default"),
+    ("j1939", True,  "auto",  "default"),
+    ("j1939", True,  "steps", "default"),
+])
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments,unused-argument
+def test_plotter_drawstyle(kind, spectrum, drawstyle, expected, request,
+                           qtbot):
+    """
+    Unit-test for the drawstyle of BasePlotter.plot()
+
+    Step 0: Open a plotter of 'kind' and plot a signal (or its spectrum) with
+        'drawstyle'
+    Step 1: Check that the plotted line has 'expected' matplotlib drawstyle:
+        "auto" is "steps" for J1939 dumps and "lines" for CSV, "steps" and
+        "lines" override it, spectrum is always drawn with lines
+    """
+    plotter, var = open_plotter(kind, request)
+    pwin = plotter.plot([[var]], spectrum, drawstyle=drawstyle)
+
+    lines = [line for ax in pwin.canvas.figure.axes for line in ax.get_lines()
+             if line.get_label() == var]
+    assert len(lines) == 1
+    assert lines[0].get_drawstyle() == expected
+
+    pwin.close()
+    qtbot.wait(10)
+
+def test_plotter_default_drawstyle():
+    """
+    Unit-test for DEFAULT_DRAWSTYLE of plotters
+
+    Check that J1939 dumps are drawn with steps and CSV with lines by default
+    """
+    assert J1939DumpPlotter.DEFAULT_DRAWSTYLE == "steps"
+    assert SimpleCsvPlotter.DEFAULT_DRAWSTYLE == "lines"
+
 # pylint: disable-next=unused-argument
 def test_j1939_dump_plotter(setup_j1939_dump_file, qtbot):
     """

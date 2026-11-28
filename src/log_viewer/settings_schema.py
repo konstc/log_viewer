@@ -11,6 +11,7 @@ APP_SETTINGS_SCHEMA = {
                 "linestyle": {"enum": ["solid", "dashed", "dashdot", "dotted"]},
                 "linewidth": {"enum": [0.5, 1.0, 1.5, 2.0]},
                 "marker": {"type": "boolean"},
+                "drawstyle": {"enum": ["auto", "steps", "lines"]},
                 "use_mpl_toolbar": {"type": "boolean"},
                 "cursor": {
                     "type": "object",
@@ -25,7 +26,7 @@ APP_SETTINGS_SCHEMA = {
                 }
             },
             "required": ["style", "linestyle", "linewidth", "marker",
-                         "use_mpl_toolbar", "cursor"]
+                         "drawstyle", "use_mpl_toolbar", "cursor"]
         },
         "simple_csv": {
             "type": "object",
