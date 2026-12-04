@@ -13,6 +13,7 @@ import pandas as pd
 
 from .exceptions import PlotterInitError, PlotterPlotError
 from .plot_window import PlotWindow
+from .signal_info import SignalInfo
 
 class LogOpenProgress(enum.Enum):
     """
@@ -62,6 +63,13 @@ class BasePlotter(ABC):
         """
         return self._opened
 
+    def signal_info(self, var: str) -> SignalInfo: # pylint: disable=unused-argument
+        """
+        Returns the metadata (unit, comment, value table) of the plot var
+        'var'. Plotters without metadata return an empty SignalInfo
+        """
+        return SignalInfo()
+
     @abstractmethod
     def open(self) -> LogOpenProgress:
         """
@@ -104,6 +112,11 @@ class BasePlotter(ABC):
         elif drawstyle == "auto":
             drawstyle = self.DEFAULT_DRAWSTYLE
 
+        # Units and value tables do not apply to spectra
+        signal_info = {} if spectrum else {
+            var: self.signal_info(var) for pvars in vars_set for var in pvars
+        }
+
         plot_set = []
         for pvars in vars_set:
             if not any(x in self.plot_vars for x in pvars):
@@ -135,7 +148,8 @@ class BasePlotter(ABC):
             linestyle=linestyle,
             linewidth=linewidth,
             marker=marker,
-            drawstyle=drawstyle
+            drawstyle=drawstyle,
+            signal_info=signal_info
         )
 
 class SimpleCsvPlotter(BasePlotter):
@@ -318,6 +332,8 @@ class J1939DumpPlotter(BasePlotter):
         self._frames: dict[str, pd.DataFrame] = {}
         # Plot var -> (message instance name, signal name)
         self._vars: dict[str, tuple[str, str]] = {}
+        # Message instance name -> signal name -> cantools signal
+        self._db_signals: dict[str, dict[str, cantools.db.Signal]] = {}
 
     @property
     def processed(self) -> int:
@@ -334,6 +350,23 @@ class J1939DumpPlotter(BasePlotter):
         if self._opened:
             return list(self._vars)
         return []
+
+    def signal_info(self, var: str) -> SignalInfo:
+        """
+        Returns the metadata of the plot var 'var' from the database
+        """
+        if var not in self._vars:
+            return SignalInfo()
+        key, sig = self._vars[var]
+        signal = self._db_signals[key][sig]
+        choices = None
+        if signal.choices:
+            # Names are NamedSignalValue objects in cantools
+            choices = {int(value): str(name)
+                       for value, name in signal.choices.items()}
+        return SignalInfo(unit=signal.unit or None,
+                          comment=signal.comment or None,
+                          choices=choices)
 
     def _get_series(self, var: str) -> pd.DataFrame:
         key, sig = self._vars[var]
@@ -374,6 +407,7 @@ class J1939DumpPlotter(BasePlotter):
                                 str(len(self._stores)) + ".bin")
             store = _MessageStore(path, db_msg.signals, self.BUFFER_ROWS)
             self._stores[key] = store
+            self._db_signals[key] = {sig.name: sig for sig in db_msg.signals}
         return store
 
     def __load_frames(self) -> None:
@@ -455,6 +489,7 @@ class J1939DumpPlotter(BasePlotter):
             self._processed = 0
             self._open_progress = LogOpenProgress.OPEN_IN_PROGRESS
             self.close()
+            self._db_signals = {}
             self._temp_dir = tempfile.TemporaryDirectory()
 
         for _ in range(self.BATCH_FRAMES):

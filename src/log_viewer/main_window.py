@@ -7,7 +7,9 @@
 import logging
 import os
 from functools import lru_cache
+from html import escape
 from math import ceil
+from typing import TYPE_CHECKING
 
 from jsonschema import validate
 from PyQt6.QtCore import pyqtSlot, Qt, QEvent, QItemSelection, \
@@ -23,6 +25,9 @@ from settings_schema import APP_SETTINGS_SCHEMA
 from signal_filter import compile_filter
 from toolbar import PlotMode
 from utils import get_icons_path, load_settings, save_settings
+
+if TYPE_CHECKING:
+    from plotter import BasePlotter, SignalInfo
 
 # Extensions of the files opened in each application mode, in lower case. A
 # file whose extension belongs only to another mode is opened after switching
@@ -45,6 +50,9 @@ _FILE_TYPE_NAMES = {
     "simple_csv": "CSV",
     "j1939_dump": "J1939-CAN dump file",
 }
+
+# Maximum number of rows of a value table shown in the tooltip of a plot item
+TOOLTIP_CHOICES = 16
 
 def _file_extension(path: str) -> str:
     """
@@ -88,6 +96,44 @@ def _accept_file_drag(event: QDropEvent) -> str | None:
     event.setDropAction(Qt.DropAction.CopyAction)
     event.accept()
     return path
+
+def signal_tooltip(name: str, info: "SignalInfo") -> str:
+    """
+    Gets the rich text tooltip of the plot item 'name' with its metadata
+    'info': unit, comment and up to TOOLTIP_CHOICES rows of the value table.
+    Empty if there is no metadata
+    """
+    if not (info.unit or info.comment or info.choices):
+        return ""
+    text = f"<b>{escape(name)}</b>"
+    if info.unit:
+        text += f"<br>Unit: {escape(info.unit)}"
+    if info.comment:
+        comment = escape(info.comment).replace("\n", "<br>")
+        text += f"<p>{comment}</p>"
+    if info.choices:
+        values = sorted(info.choices)
+        text += "<table cellspacing=\"0\" cellpadding=\"1\">" + "".join(
+            f"<tr><td align=\"right\">{value}&nbsp;</td>"
+            f"<td>{escape(info.choices[value])}</td></tr>"
+            for value in values[:TOOLTIP_CHOICES]
+        ) + "</table>"
+        if len(values) > TOOLTIP_CHOICES:
+            text += f"… {len(values) - TOOLTIP_CHOICES} more"
+    return text
+
+def _plot_item_tooltips(plotter: "BasePlotter",
+                        items: list[str]) -> dict[str, str]:
+    """
+    Gets the tooltips of the plot items 'items' of 'plotter' which have
+    metadata
+    """
+    tooltips = {}
+    for item in items:
+        tooltip = signal_tooltip(item, plotter.signal_info(item))
+        if tooltip:
+            tooltips[item] = tooltip
+    return tooltips
 
 class PlotItemList:
     """
@@ -194,14 +240,20 @@ class PlotItemList:
                 return self._plots
         return [[]]
 
-    def add_items(self, items: list[str]) -> None:
+    def add_items(self,
+                  items: list[str],
+                  tooltips: dict[str, str] | None = None) -> None:
         """
-        Adds the list 'list' with item names
+        Adds the list 'list' with item names. Items present in 'tooltips' get
+        the given tooltips
         """
+        tooltips = tooltips or {}
         for item in items:
             self._items[item] = QListWidgetItem(
                 self.item_template.format(item=item, plot="")
             )
+            if item in tooltips:
+                self._items[item].setToolTip(tooltips[item])
             self._lw.addItem(self._items[item])
         self._shown += len(items)
         self._lw.sortItems(order=Qt.SortOrder.AscendingOrder)
@@ -453,7 +505,10 @@ class MainWindow(QMainWindow):
         # Update plot items: the current filter applies to the added ones
         self._plot_items.clear()
         if self._ready:
-            self._plot_items.add_items(self._plotter.plot_vars)
+            plot_vars = self._plotter.plot_vars
+            self._plot_items.add_items(
+                plot_vars, _plot_item_tooltips(self._plotter, plot_vars)
+            )
         self.__update_count()
 
         # Update toolbar

@@ -5,7 +5,8 @@ import pandas as pd
 import pytest
 
 # modules under test
-from plotter import prepare_merged_plot, get_plot_minmax, get_plot_rms
+from plotter import prepare_merged_plot, get_plot_minmax, get_plot_rms, \
+                    SignalInfo
 
 def test_prepare_merged_plot(setup_plot_list):
     """
@@ -146,6 +147,16 @@ def test_get_plot_minmax(setup_plot_df):
     pmax, pmin = get_plot_minmax(pd.DataFrame({}), "sig1")
     assert pmax == "N/A"
     assert pmin == "N/A"
+
+def test_get_plot_minmax_choices(setup_plot_df):
+    """
+    Unit-test for get_plot_minmax() function with a value table
+
+    Check that the minimum and maximum present in the value table are
+    formatted with their names, and an absent one as a plain number
+    """
+    info = SignalInfo(choices={2: "High", -1: "Low"})
+    assert get_plot_minmax(setup_plot_df, "sig1", info) == ("2 (High)", "-2")
 
 def test_get_plot_rms(setup_plot_df):
     """

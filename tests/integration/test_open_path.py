@@ -26,6 +26,8 @@ def test_open_path_switch_mode(name, tmp_path, qtbot, message_boxes):
     Step 1: Open a canutils dump and answer Yes to the mode switch question
     Step 2: Check that the mode is switched and saved, and the dump is
         decoded by the import dialog
+    Step 3: Check that only signals with a value table in the database have
+        tooltips in the list
     """
     path = tmp_path / name
     path.write_text(CANUTILS_DUMP, encoding="utf-8")
@@ -45,6 +47,11 @@ def test_open_path_switch_mode(name, tmp_path, qtbot, message_boxes):
         "can0.SA101.PDU2.GE0.ExampleMessageRx.RxSignal1",
         "can0.SA101.PDU2.GE0.ExampleMessageRx.RxSignal2",
     ]
+    items = window._plot_items._items
     # pylint: enable=protected-access
     saved = json.loads(get_user_settings_path().read_text(encoding="utf-8"))
     assert saved["mode"] == "j1939_dump"
+
+    prefix = "can0.SA100.PDU2.GE0.ExampleMessageRx."
+    assert "Fault4" in items[prefix + "RxSignal2"].toolTip()
+    assert items[prefix + "RxSignal1"].toolTip() == ""
