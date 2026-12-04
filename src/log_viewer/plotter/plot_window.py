@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QHeaderView, QMenu, QSplitter, QTreeWidget, \
 
 from .exceptions import PlotterInvalidData
 from .plotter_utils import prepare_merged_plot, get_plot_minmax, get_plot_rms
+from .signal_info import SignalInfo, format_value
 from .toolbar import PlotterToolbar
 
 DRAWSTYLES = {
@@ -23,15 +24,40 @@ DRAWSTYLES = {
     "lines": ("default", "linear"),
 }
 
+# The Y axis of a single signal is labeled with the names of its values if
+# its value table is not longer than this
+MAX_ENUM_TICKS = 16
+
+def _legend_label(name: str, info: SignalInfo) -> str:
+    """
+    Gets the legend label of the signal 'name': "name [unit]" if it has a unit
+    """
+    return f"{name} [{info.unit}]" if info.unit else name
+
+def _setup_y_axis(ax, infos: list[SignalInfo]) -> None:
+    """
+    Labels the Y axis 'ax' with the unique units of its signals 'infos'. The
+    axis of a single signal with a short value table gets ticks at the values
+    with their names
+    """
+    units = dict.fromkeys(info.unit for info in infos if info.unit)
+    ax.set_ylabel(", ".join(units))
+    if len(infos) == 1 and infos[0].choices and \
+       len(infos[0].choices) <= MAX_ENUM_TICKS:
+        values = sorted(infos[0].choices)
+        ax.set_yticks(values, labels=[format_value(value, infos[0])
+                                      for value in values])
+
 class PlotProperty(enum.Enum):
     """
     Set of properties of the each signal (table columns)
     """
     Signal = 0      # pylint: disable=invalid-name
-    Value = 1       # pylint: disable=invalid-name
-    Max = 2         # pylint: disable=invalid-name
-    Min = 3         # pylint: disable=invalid-name
-    RMS = 4         # pylint: disable=invalid-name
+    Unit = 1        # pylint: disable=invalid-name
+    Value = 2       # pylint: disable=invalid-name
+    Max = 3         # pylint: disable=invalid-name
+    Min = 4         # pylint: disable=invalid-name
+    RMS = 5         # pylint: disable=invalid-name
 
     def __str__(self):
         return f"{self.name}"
@@ -134,11 +160,15 @@ class PlotProperties(QTreeWidget):
         self.setHeaderLabels([str(k) for k in PlotProperty])
 
         # Fill columns by default
-        self.addTopLevelItem(QTreeWidgetItem(["Cursor position", "N/A"]))
+        cursor_row = [""] * len(PlotProperty)
+        cursor_row[PlotProperty.Signal.value] = "Cursor position"
+        cursor_row[PlotProperty.Value.value] = "N/A"
+        self.addTopLevelItem(QTreeWidgetItem(cursor_row))
         for signal in self._signals[1:]:
-            self.addTopLevelItem(
-                QTreeWidgetItem([signal] + ["N/A"] * (len(PlotProperty) - 1))
-            )
+            row = ["N/A"] * len(PlotProperty)
+            row[PlotProperty.Signal.value] = signal
+            row[PlotProperty.Unit.value] = ""
+            self.addTopLevelItem(QTreeWidgetItem(row))
 
         # Hide below columns by default
         self.setColumnHidden(PlotProperty.Max.value, True)
@@ -177,7 +207,8 @@ class PlotWindow(QWidget):
                  linestyle: str = "solid",
                  linewidth: float = 1.0,
                  marker: str = "none",
-                 drawstyle: Literal["steps", "lines"] = "lines") -> None:
+                 drawstyle: Literal["steps", "lines"] = "lines",
+                 signal_info: dict[str, SignalInfo] | None = None) -> None:
         """
         :param plot_set: Set of plot dataframes grouped by axes, e.g.
             [[df1, df2, df3]] - set of 3 dataframes on single axes,
@@ -197,6 +228,9 @@ class PlotWindow(QWidget):
         :param drawstyle: "steps" to hold each sample until the next one
             (markers stay at the samples), "lines" to connect samples with
             straight lines
+        :param signal_info: Metadata of the signals by their names: units are
+            shown in the legend, on the Y axes and in the property table,
+            names of values - on the Y axes and in the property table
         """
 
         if drawstyle not in DRAWSTYLES:
@@ -204,6 +238,8 @@ class PlotWindow(QWidget):
         mpl_drawstyle, fill = DRAWSTYLES[drawstyle]
 
         super().__init__()
+
+        self._signal_info = signal_info or {}
 
         plt.style.use(plotstyle)
 
@@ -225,12 +261,16 @@ class PlotWindow(QWidget):
                     plot.columns[0],
                     plot.columns[1],
                     ax=ax,
+                    label=_legend_label(plot.columns[1],
+                                        self.__info(plot.columns[1])),
                     lw=linewidth,
                     linestyle=linestyle,
                     drawstyle=mpl_drawstyle,
                     grid=True,
                     marker=marker
                 )
+            _setup_y_axis(ax, [self.__info(plot.columns[1])
+                               for plot in plots])
 
         self.plot_points = prepare_merged_plot(plot_set, fill)
 
@@ -240,11 +280,20 @@ class PlotWindow(QWidget):
 
         self.plot_properties = PlotProperties(list(self.plot_points.columns[1:]))
         for col in self.plot_points.columns[1:]:
-            max_str, min_str = get_plot_minmax(self.plot_points, col)
+            info = self.__info(col)
+            self.plot_properties.set_property(col, PlotProperty.Unit,
+                                              info.unit or "")
+            max_str, min_str = get_plot_minmax(self.plot_points, col, info)
             self.plot_properties.set_property(col, PlotProperty.Min, min_str)
             self.plot_properties.set_property(col, PlotProperty.Max, max_str)
             rms_str = get_plot_rms(self.plot_points, col)
             self.plot_properties.set_property(col, PlotProperty.RMS, rms_str)
+        # The unit column is useless if no signal has a unit
+        self.plot_properties.setColumnHidden(
+            PlotProperty.Unit.value,
+            not any(self.__info(col).unit
+                    for col in self.plot_points.columns[1:])
+        )
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.canvas)
@@ -270,6 +319,12 @@ class PlotWindow(QWidget):
 
         self.setWindowTitle(title)
         self.show()
+
+    def __info(self, signal: str) -> SignalInfo:
+        """
+        Gets the metadata of the signal 'signal' (empty if it is unknown)
+        """
+        return self._signal_info.get(signal, SignalInfo())
 
     @pyqtSlot()
     def refresh_properties(self) -> None:
@@ -299,17 +354,17 @@ class PlotWindow(QWidget):
             ]
             for col_idx, col in enumerate(cursor_df.columns[1:]):
                 cur_data = cursor_df.iloc[0, col_idx + 1]
-                cur_data_str = "N/A" if np.isnan(cur_data) else str(cur_data)
                 self.plot_properties.set_property(
-                    col, PlotProperty.Value, cur_data_str
+                    col, PlotProperty.Value,
+                    format_value(cur_data, self.__info(col))
                 )
         self.plot_properties.set_property(
             "Cursor position", PlotProperty.Value, cursor_pos_str
         )
 
         # Max/Min/RMS processing
-        for col_idx, col in enumerate(view_df.columns[1:]):
-            pmax, pmin = get_plot_minmax(view_df, col)
+        for col in view_df.columns[1:]:
+            pmax, pmin = get_plot_minmax(view_df, col, self.__info(col))
             prms = get_plot_rms(view_df, col)
             self.plot_properties.set_property(col, PlotProperty.Max, pmax)
             self.plot_properties.set_property(col, PlotProperty.Min, pmin)

@@ -5,6 +5,8 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from .signal_info import SignalInfo, format_value
+
 def prepare_merged_plot(plot_set: list[list[pd.DataFrame]],
                         fill: Literal["linear", "ffill"] = "linear"
                         ) -> pd.DataFrame:
@@ -40,19 +42,22 @@ def prepare_merged_plot(plot_set: list[list[pd.DataFrame]],
             return m_plot.interpolate(method="linear", axis="index")
     return pd.DataFrame([])
 
-def get_plot_minmax(m_plot_df: pd.DataFrame, label: str) -> tuple[str, str]:
+def get_plot_minmax(m_plot_df: pd.DataFrame,
+                    label: str,
+                    info: SignalInfo | None = None) -> tuple[str, str]:
     """
-    Returns minimum and maximum of 'label' column of 'm_plot_df' values
+    Returns maximum and minimum of 'label' column of 'm_plot_df' values
+    formatted with the signal metadata 'info'
     """
     if m_plot_df.empty:
         return "N/A", "N/A"
     if not label in m_plot_df.columns:
         return "N/A", "N/A"
+    if info is None:
+        info = SignalInfo()
     pmax = m_plot_df.max()
     pmin = m_plot_df.min()
-    pmax_str = "N/A" if np.isnan(pmax[label]) else str(pmax[label])
-    pmin_str = "N/A" if np.isnan(pmin[label]) else str(pmin[label])
-    return pmax_str, pmin_str
+    return format_value(pmax[label], info), format_value(pmin[label], info)
 
 def get_plot_rms(m_plot_df: pd.DataFrame, label: str) -> str:
     """

@@ -10,8 +10,8 @@ import pytest
 
 # modules under test
 from plotter import BasePlotter, SimpleCsvPlotter, J1939DumpPlotter, \
-                    LogOpenProgress, PlotWindow, PlotterInitError, \
-                    PlotterPlotError
+                    LogOpenProgress, PlotProperty, PlotWindow, \
+                    PlotterInitError, PlotterPlotError, SignalInfo
 from plotter.plotter import _signal_dtype
 
 def test_base_plotter_init():
@@ -379,3 +379,156 @@ def test_j1939_dump_plotter_multiplexed(tmp_path, qtbot):
         (idx + 256) * 0.5 for idx in range(1, 100, 2)
     ]
     assert plotter._frames[prefix[:-1]]["Mux"].dtype == np.uint8
+
+def test_simple_csv_plotter_signal_info(setup_simple_csv_file):
+    """
+    Unit-test for SimpleCsvPlotter.signal_info()
+
+    Check that CSV columns have no metadata
+    """
+    plotter = SimpleCsvPlotter(setup_simple_csv_file, ";", "timestamp", {})
+    plotter.open()
+    assert plotter.signal_info("sig1") == SignalInfo()
+    assert plotter.signal_info("unknown") == SignalInfo()
+
+RX = "SA100.PDU2.GE0.ExampleMessageRx."
+TX = "SA249.PDU1.DA100.ExampleMessageTx."
+
+def open_example_dump(tmp_path) -> J1939DumpPlotter:
+    """
+    Opens a dump with ExampleMessageRx and ExampleMessageTx of
+    dbc/example_db.dbc
+    """
+    path = str(tmp_path / "dump.csv")
+    pd.DataFrame([{
+        "timestamp": idx, "arbitration_id": arb_id,
+        "extended": 1, "remote": 0, "error": 0, "dlc": 2,
+        "data": base64.b64encode(bytes([idx, idx % 4])).decode()
+    } for idx in range(10) for arb_id in ("0xdf00064", "0x55064f9")]
+    ).to_csv(path, index=False)
+    plotter = J1939DumpPlotter(path, ["dbc/example_db.dbc"])
+    while plotter.open() == LogOpenProgress.OPEN_IN_PROGRESS:
+        pass
+    return plotter
+
+def test_j1939_dump_plotter_signal_info(tmp_path):
+    """
+    Unit-test for J1939DumpPlotter.signal_info() with dbc/example_db.dbc
+
+    Step 0: Open a dump with both messages of the database
+    Step 1: Check that the unit is taken from the database and a signal
+        without a unit has unit=None
+    Step 2: Check that value tables are taken from the database with names
+        as plain strings
+    Step 3: Check that an unknown plot var has no metadata
+    """
+    plotter = open_example_dump(tmp_path)
+
+    assert plotter.signal_info(TX + "TxSignal1") == SignalInfo(unit="unit")
+    assert plotter.signal_info(RX + "RxSignal1") == SignalInfo()
+
+    tx_info = plotter.signal_info(TX + "TxSignal2")
+    assert tx_info.unit is None
+    assert tx_info.comment is None
+    assert tx_info.choices == {0: "Off", 1: "N/A", 2: "N/A", 3: "On"}
+    # cantools NamedSignalValue is equal to its name, but is not a string
+    assert all(isinstance(name, str) for name in tx_info.choices.values())
+    assert plotter.signal_info(RX + "RxSignal2").choices == {
+        0: "Fault1", 1: "Fault2", 2: "Fault3", 3: "Fault4"
+    }
+
+    assert plotter.signal_info("unknown") == SignalInfo()
+
+COMMENT_DBC = """VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: Ecu
+
+BO_ 2566848612 Message: 2 Ecu
+ SG_ Speed : 0|8@1+ (1,0) [0|255] "km/h" Ecu
+ SG_ State : 8|8@1+ (1,0) [0|255] "" Ecu
+
+CM_ SG_ 2566848612 Speed "Vehicle speed";
+CM_ SG_ 2566848612 State "First line
+Second line";
+VAL_ 2566848612 State 0 "Off" 1 "On" ;
+"""
+
+def test_j1939_dump_plotter_signal_comment(tmp_path):
+    """
+    Unit-test for J1939DumpPlotter.signal_info() with signal comments
+
+    Step 0: Open a dump with a database with signal comments
+    Step 1: Check that comments are taken from the database along with the
+        unit and the value table
+    Step 2: Check that an empty unit is None
+    """
+    dbc_path = tmp_path / "comment.dbc"
+    dbc_path.write_text(COMMENT_DBC, encoding="utf-8")
+    path = str(tmp_path / "dump.csv")
+    pd.DataFrame([{
+        "timestamp": idx, "arbitration_id": "0x18ff0064",
+        "extended": 1, "remote": 0, "error": 0, "dlc": 2,
+        "data": base64.b64encode(bytes([idx, idx % 2])).decode()
+    } for idx in range(10)]).to_csv(path, index=False)
+    plotter = J1939DumpPlotter(path, [str(dbc_path)])
+    while plotter.open() == LogOpenProgress.OPEN_IN_PROGRESS:
+        pass
+
+    prefix = "SA100.PDU2.GE0.Message."
+    assert plotter.signal_info(prefix + "Speed") == SignalInfo(
+        unit="km/h", comment="Vehicle speed"
+    )
+    assert plotter.signal_info(prefix + "State") == SignalInfo(
+        comment="First line\nSecond line", choices={0: "Off", 1: "On"}
+    )
+
+    # pylint: disable-next=protected-access
+    plotter._db.get_message_by_name("Message").get_signal_by_name(
+        "Speed"
+    ).unit = ""
+    assert plotter.signal_info(prefix + "Speed").unit is None
+
+# pylint: disable-next=unused-argument
+def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
+    """
+    Unit-test for metadata of signals in plots of J1939DumpPlotter
+
+    Step 0: Plot a signal with a unit and a signal with a value table on
+        separate axes
+    Step 1: Check that the unit is shown in the legend, on the Y axis and in
+        the property table, the values - on the Y axis
+    Step 2: Plot spectra of the same signals
+    Step 3: Check that neither units nor values are shown
+    """
+    plotter = open_example_dump(tmp_path)
+    vars_set = [[TX + "TxSignal1"], [TX + "TxSignal2"]]
+
+    pwin = plotter.plot(vars_set, False)
+    pwin.canvas.draw()
+    unit_ax, enum_ax = pwin.canvas.figure.axes
+    assert unit_ax.get_lines()[0].get_label() == TX + "TxSignal1 [unit]"
+    assert unit_ax.get_ylabel() == "unit"
+    assert [label.get_text() for label in enum_ax.get_yticklabels()] == \
+           ["0 (Off)", "1 (N/A)", "2 (N/A)", "3 (On)"]
+    props = pwin.plot_properties
+    assert not props.isColumnHidden(PlotProperty.Unit.value)
+    assert props.topLevelItem(1).text(PlotProperty.Unit.value) == "unit"
+    pwin.close()
+    qtbot.wait(10)
+
+    pwin = plotter.plot(vars_set, True)
+    pwin.canvas.draw()
+    for ax, pvars in zip(pwin.canvas.figure.axes, vars_set):
+        assert ax.get_lines()[0].get_label() == pvars[0]
+        assert ax.get_ylabel() == ""
+        assert not any("(" in label.get_text()
+                       for label in ax.get_yticklabels())
+    props = pwin.plot_properties
+    assert props.isColumnHidden(PlotProperty.Unit.value)
+    assert props.topLevelItem(1).text(PlotProperty.Unit.value) == ""
+    pwin.close()
+    qtbot.wait(10)

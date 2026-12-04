@@ -10,10 +10,11 @@ from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, \
 from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, \
                             QFileDialog, QListWidget, QMessageBox
 
-from plotter import PlotterPlotError
+from plotter import PlotterPlotError, SignalInfo
 
 # modules under test
-from main_window import MainWindow, PlotItemList, path_from_mime
+from main_window import MainWindow, PlotItemList, TOOLTIP_CHOICES, \
+                        path_from_mime, signal_tooltip
 from toolbar import PlotMode
 from utils import get_user_settings_path
 
@@ -40,6 +41,15 @@ def shown_items(pil: PlotItemList) -> list[str]:
     """
     # pylint: disable-next=protected-access
     return [name for name, item in pil._items.items() if not item.isHidden()]
+
+def fake_plotter(plot_vars: list[str],
+                 infos: dict[str, SignalInfo] | None = None) -> SimpleNamespace:
+    """
+    Gets a plotter replacement with 'plot_vars' and their metadata 'infos'
+    """
+    infos = infos or {}
+    return SimpleNamespace(plot_vars=plot_vars,
+                           signal_info=lambda var: infos.get(var, SignalInfo()))
 
 # pylint: disable-next=unused-argument
 def test_plot_item_list(setup_plot_item_list, qtbot):
@@ -267,6 +277,101 @@ def test_plot_item_list_filter_add_items(qtbot):
     pil.set_filter("")
     assert shown_items(pil) == SIGNALS + added
 
+def test_signal_tooltip():
+    """
+    Unit-test for signal_tooltip() function
+
+    Step 0: Check that there is no tooltip without metadata
+    Step 1: Check that the tooltip contains the escaped name, unit, comment
+        with line breaks and the value table sorted by values
+    Step 2: Check that a tooltip with a unit only has no value table
+    Step 3: Check that a long value table is cut to TOOLTIP_CHOICES rows
+        followed by the number of the rest
+    """
+    assert signal_tooltip("sig", SignalInfo()) == ""
+
+    tooltip = signal_tooltip("A<B>.sig", SignalInfo(
+        unit="km/h", comment="Speed\nof <vehicle>",
+        choices={1: "On", 0: "Off & idle"}
+    ))
+    assert Qt.mightBeRichText(tooltip)
+    assert tooltip.startswith("<b>A&lt;B&gt;.sig</b>")
+    assert "Unit: km/h" in tooltip
+    assert "Speed<br>of &lt;vehicle&gt;" in tooltip
+    assert tooltip.count("<tr>") == 2
+    assert tooltip.index("Off &amp; idle") < tooltip.index("On")
+    assert "more" not in tooltip
+
+    tooltip = signal_tooltip("sig", SignalInfo(unit="V"))
+    assert "Unit: V" in tooltip
+    assert "<table" not in tooltip
+
+    choices = {val: f"Value{val}" for val in range(TOOLTIP_CHOICES)}
+    tooltip = signal_tooltip("sig", SignalInfo(choices=choices))
+    assert tooltip.count("<tr>") == TOOLTIP_CHOICES
+    assert "more" not in tooltip
+
+    choices = {val: f"Value{val}" for val in range(TOOLTIP_CHOICES + 4)}
+    tooltip = signal_tooltip("sig", SignalInfo(choices=choices))
+    assert tooltip.count("<tr>") == TOOLTIP_CHOICES
+    assert f"Value{TOOLTIP_CHOICES - 1}<" in tooltip
+    assert f"Value{TOOLTIP_CHOICES}<" not in tooltip
+    assert tooltip.endswith("… 4 more")
+    assert "Unit:" not in tooltip
+
+# pylint: disable-next=unused-argument
+def test_plot_item_list_tooltips(qtbot):
+    """
+    Unit-tests for tooltips of PlotItemList items
+
+    Step 0: Add items with tooltips for some of them
+    Step 1: Check that only these items have the tooltips and texts of all
+        items are not changed
+    Step 2: Add items without tooltips and check that they have no tooltips
+    Step 3: Assign the items to a plot, clear the assignment and check that
+        the tooltips are kept
+    """
+    pil = make_plot_item_list([])
+    pil.add_items(SIGNALS[:2], {SIGNALS[0]: "<b>tip</b>", "absent": "tip"})
+    pil.add_items(SIGNALS[2:])
+    assert pil.total_count == len(SIGNALS)
+
+    # pylint: disable-next=protected-access
+    items = pil._items
+    for name in SIGNALS:
+        assert items[name].text() == \
+               PlotItemList.item_template.format(item=name, plot="")
+    assert items[SIGNALS[0]].toolTip() == "<b>tip</b>"
+    assert all(items[name].toolTip() == "" for name in SIGNALS[1:])
+
+    pil.select_all()
+    pil.assign_selected()
+    assert items[SIGNALS[0]].toolTip() == "<b>tip</b>"
+    pil.clear_plot_assignment()
+    assert items[SIGNALS[0]].toolTip() == "<b>tip</b>"
+
+# pylint: disable-next=unused-argument
+def test_main_window_tooltips(qtbot):
+    """
+    Unit-test for tooltips of plot items of MainWindow
+
+    Step 0: Open a file whose plotter has metadata for one signal
+    Step 1: Check that only the item of this signal has a tooltip
+    """
+    window = MainWindow()
+    qtbot.addWidget(window)
+    # pylint: disable=protected-access
+    window._ready = True
+    window._plotter = fake_plotter(SIGNALS, {
+        SIGNALS[0]: SignalInfo(unit="rpm", comment="Engine speed")
+    })
+    window.file_refresh()
+
+    items = window._plot_items._items
+    assert "Unit: rpm" in items[SIGNALS[0]].toolTip()
+    assert "Engine speed" in items[SIGNALS[0]].toolTip()
+    assert all(items[name].toolTip() == "" for name in SIGNALS[1:])
+
 @pytest.fixture(name="opened_window")
 def fixture_opened_window(qtbot):
     """
@@ -276,7 +381,7 @@ def fixture_opened_window(qtbot):
     qtbot.addWidget(window)
     # pylint: disable=protected-access
     window._ready = True
-    window._plotter = SimpleNamespace(plot_vars=SIGNALS)
+    window._plotter = fake_plotter(SIGNALS)
     window.file_refresh()
     return window
 
@@ -327,7 +432,7 @@ def test_main_window_filter(opened_window, qtbot):
 
     # pylint: disable=protected-access
     window._ready = True
-    window._plotter = SimpleNamespace(plot_vars=SIGNALS)
+    window._plotter = fake_plotter(SIGNALS)
     window.file_refresh()
     assert filter_edit.isEnabled()
     assert count_text(window) == "Shown 5 of 5 · selected 0"
