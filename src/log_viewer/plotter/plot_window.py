@@ -34,6 +34,18 @@ HIGHLIGHT_WIDTH = 1.5
 # change of the view
 VIEW_UPDATE_MS = 100
 
+# The legend of a saved figure is placed where it covers the fewest samples
+# if its axes have at most this many samples. Searching for this place takes
+# about 1 s per million samples, so other legends are placed in the upper
+# right corner
+LEGEND_BEST_MAX_SAMPLES = 1_000_000
+
+def _legend_label(name: str, info: SignalInfo) -> str:
+    """
+    Gets the legend label of the signal 'name': "name [unit]" if it has a unit
+    """
+    return f"{name} [{info.unit}]" if info.unit else name
+
 def _setup_y_axis(ax, infos: list[SignalInfo]) -> None:
     """
     Labels the Y axis 'ax' with the unique units of its signals 'infos'. The
@@ -165,6 +177,7 @@ class PlotWindow(QWidget):
                                       cursor_width=cursor_width,
                                       cursor_color=cursor_color,
                                       panel_visible=panel_visible,
+                                      save_figure=self.save_figure,
                                       parent=self)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.canvas)
@@ -194,6 +207,42 @@ class PlotWindow(QWidget):
         """
         return {"visible": not self.panel.isHidden(),
                 "metrics": self.panel.metrics}
+
+    def save_figure(self, path: str) -> None:
+        """
+        Saves the figure into the file 'path' with the legends of the
+        signals. The window shows no legends: the panel shows which line is
+        which signal, but the saved figure has no panel. The selected signal
+        is not highlighted in the saved figure
+        """
+        # Before the legends: they copy the widths of the lines
+        self.__show_highlight(False)
+        legends = [self.__add_legend(ax) for ax in self.canvas.figure.axes]
+        try:
+            self.canvas.figure.savefig(path)
+        finally:
+            for legend in legends:
+                if legend is not None:
+                    legend.remove()
+            self.__show_highlight(True)
+            # Saving changes the layout for the legends and the background of
+            # the cursor
+            self.canvas.draw_idle()
+
+    def __add_legend(self, ax):
+        """
+        Adds the legend of the signals of the axes 'ax' with their full names
+        and units. Returns the legend, None if the axes have no signals
+        """
+        signals = [signal for signal in self.signals if signal.ax is ax]
+        if not signals:
+            return None
+        samples = sum(signal.t.size for signal in signals)
+        return ax.legend(
+            [signal.line for signal in signals],
+            [_legend_label(signal.name, signal.info) for signal in signals],
+            loc="best" if samples <= LEGEND_BEST_MAX_SAMPLES else "upper right"
+        )
 
     def __info(self, signal: str) -> SignalInfo:
         """
@@ -270,15 +319,22 @@ class PlotWindow(QWidget):
         Draws the line of the signal 'index' wider and over the other lines,
         restores the previously highlighted line
         """
-        if self._highlighted is not None:
-            line, width, zorder = self._highlighted
-            line.set_linewidth(width)
-            line.set_zorder(zorder)
+        self.__show_highlight(False)
         line = self.signals[index].line
         self._highlighted = (line, line.get_linewidth(), line.get_zorder())
-        line.set_linewidth(line.get_linewidth() * HIGHLIGHT_WIDTH)
-        line.set_zorder(self._top_zorder)
+        self.__show_highlight(True)
         self.canvas.draw_idle()
+
+    def __show_highlight(self, shown: bool) -> None:
+        """
+        Draws the highlighted line wider and over the other lines ('shown')
+        or with its base width and zorder
+        """
+        if self._highlighted is None:
+            return
+        line, width, zorder = self._highlighted
+        line.set_linewidth(width * HIGHLIGHT_WIDTH if shown else width)
+        line.set_zorder(self._top_zorder if shown else zorder)
 
     @pyqtSlot(int)
     def __signal_selected(self, index: int) -> None:

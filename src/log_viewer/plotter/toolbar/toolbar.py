@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import Enum
 import os
+from typing import Callable
 
 import numpy as np
 
@@ -80,11 +81,14 @@ class PlotterToolbar(QToolBar):
                  cursor_width: float = 0.5,
                  cursor_color: str = "red",
                  panel_visible: bool = True,
+                 save_figure: Callable[[str], None] | None = None,
                  parent = None):
         """
         :param snap_points: Sorted positions on the X axis the cursor snaps
             to, e.g. the samples of the selected signal
         :param panel_visible: Initial state of the "Signals" button
+        :param save_figure: Saves the figure into the file chosen by the
+            "Save" button, savefig() of the figure if None
         """
 
         super().__init__(parent)
@@ -116,6 +120,7 @@ class PlotterToolbar(QToolBar):
         self._cursor_style = cursor_style
         self._cursor_width = cursor_width
         self._cursor_color = cursor_color
+        self._save = save_figure or canvas.figure.savefig
         self._tooldata = PlotterTooldata()
 
         self._mode = _PlotterToolbarMode.NONE
@@ -290,7 +295,7 @@ class PlotterToolbar(QToolBar):
             if startpath != "":
                 mpl.rcParams['savefig.directory'] = os.path.dirname(fname)
             try:
-                self._canvas.figure.savefig(fname)
+                self._save(fname)
             # pylint: disable-next=broad-exception-caught
             except Exception as exc:
                 QMessageBox.critical(

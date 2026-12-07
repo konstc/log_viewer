@@ -1,12 +1,14 @@
 """ Unit-tests for plot_window.py entities """
 
+import matplotlib as mpl
 import numpy as np
 import pandas as pd
 import pytest
+from PyQt6.QtWidgets import QFileDialog
 
 # modules under test
 from plotter import PlotWindow, SignalInfo, SignalPanel
-from plotter.plot_window import DRAWSTYLES, series_arrays
+from plotter.plot_window import DRAWSTYLES, HIGHLIGHT_WIDTH, series_arrays
 
 def enum_plot_set() -> list[list[pd.DataFrame]]:
     """
@@ -236,3 +238,135 @@ def test_plot_window_enum_ticks(make_plot_window):
     assert state_ticks == ["0 (Off)", "1 (On)", "2 (Error)", "3 (N/A)"]
     assert list(pwin.canvas.figure.axes[0].get_yticks()) == [0, 1, 2, 3]
     assert not any("(" in label for label in mode_ticks + code_ticks)
+
+def record_saves(pwin: PlotWindow, monkeypatch, error: bool = False) -> list:
+    """
+    Replaces savefig() of the figure of 'pwin' with a stub recording the
+    path and the legends of each axes at the time of saving: their texts and
+    location codes, None for axes without a legend. The stub raises OSError
+    if 'error'. Returns the list of the records
+    """
+    saves = []
+    def savefig(path, *_args, **_kwargs):
+        legends = [ax.get_legend() for ax in pwin.canvas.figure.axes]
+        saves.append((path, [
+            None if legend is None else
+            # pylint: disable-next=protected-access
+            ([text.get_text() for text in legend.get_texts()], legend._loc)
+            for legend in legends
+        ]))
+        if error:
+            raise OSError("Disk is full")
+    monkeypatch.setattr(pwin.canvas.figure, "savefig", savefig)
+    return saves
+
+def test_plot_window_save_legends(setup_plot_list, make_plot_window,
+                                  monkeypatch):
+    """
+    Unit-test for the legends of the saved figure
+
+    Step 0: Instantiate a PlotWindow with units of signals and an axes
+        without signals
+    Step 1: Save the figure and check that the axes with signals have
+        legends with full names and units at the best location while saving
+    Step 2: Check that the legends are removed after saving
+    Step 3: Check that the legends are removed if saving fails
+    """
+    pwin = make_plot_window(units_plot_set() + setup_plot_list[:1],
+                            signal_info=UNITS_INFO)
+    saves = record_saves(pwin, monkeypatch)
+    pwin.save_figure("plot.png")
+    assert saves == [("plot.png", [
+        (["speed [km/h]", "limit [km/h]"], 0),
+        (["rpm [rpm]", "torque [Nm]", "ratio"], 0),
+        (["counter"], 0),
+        None,
+    ])]
+    assert all(ax.get_legend() is None for ax in pwin.canvas.figure.axes)
+
+    record_saves(pwin, monkeypatch, error=True)
+    with pytest.raises(OSError):
+        pwin.save_figure("plot.png")
+    assert all(ax.get_legend() is None for ax in pwin.canvas.figure.axes)
+
+def test_plot_window_save_legend_location(make_plot_window, monkeypatch):
+    """
+    Unit-test for the location of the legends of the saved figure
+
+    Check that the legend of axes with more than LEGEND_BEST_MAX_SAMPLES
+    samples is placed in the upper right corner, the others - at the best
+    location
+    """
+    monkeypatch.setattr("plotter.plot_window.LEGEND_BEST_MAX_SAMPLES", 4)
+    pwin = make_plot_window(units_plot_set())
+    saves = record_saves(pwin, monkeypatch)
+    pwin.save_figure("plot.png")
+    # 4, 6 and 2 samples; codes of "best" and "upper right" locations
+    assert [legend[1] for legend in saves[0][1]] == [0, 1, 0]
+
+def test_plot_window_save_file(make_plot_window, tmp_path, monkeypatch):
+    """
+    Unit-test for saving the figure by the "Save" button of the toolbar
+
+    Step 0: Instantiate a PlotWindow and choose a file in the save dialog
+    Step 1: Press "Save" and check that the figure is saved into the file
+        with the legends
+    Step 2: Check that the window has no legends after saving
+    """
+    path = tmp_path / "plot.png"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName",
+        lambda *_args: (str(path), "Portable Network Graphics (*.png)")
+    )
+    monkeypatch.setitem(mpl.rcParams, "savefig.directory", str(tmp_path))
+    pwin = make_plot_window(units_plot_set(), signal_info=UNITS_INFO)
+
+    # pylint: disable-next=protected-access
+    pwin.toolbar._actions["_save_figure"].trigger()
+    assert path.stat().st_size > 0
+    assert all(ax.get_legend() is None for ax in pwin.canvas.figure.axes)
+
+    saves = record_saves(pwin, monkeypatch)
+    # pylint: disable-next=protected-access
+    pwin.toolbar._actions["_save_figure"].trigger()
+    assert saves[0][0] == str(path)
+    assert saves[0][1][0][0] == ["speed [km/h]", "limit [km/h]"]
+
+def test_plot_window_save_highlight(make_plot_window, monkeypatch):
+    """
+    Unit-test for the highlight of the selected signal in the saved figure
+
+    Step 0: Instantiate a PlotWindow with the line width 2 and select the
+        3rd signal
+    Step 1: Save the figure and check that all lines and the samples of the
+        lines in the legends have the base width and zorder while saving
+    Step 2: Check that the selected line is highlighted again after saving,
+        also if saving fails
+    """
+    pwin = make_plot_window(units_plot_set(), linewidth=2.0)
+    pwin.panel.select(2)
+    lines = [signal.line for signal in pwin.signals]
+    base_zorder = lines[0].get_zorder()
+
+    def is_highlighted() -> bool:
+        return lines[2].get_linewidth() == pytest.approx(2.0 * HIGHLIGHT_WIDTH) \
+               and lines[2].get_zorder() > base_zorder
+
+    saves = []
+    def savefig(*_args, **_kwargs):
+        legends = [ax.get_legend() for ax in pwin.canvas.figure.axes]
+        saves.append((
+            {(line.get_linewidth(), line.get_zorder()) for line in lines},
+            {line.get_linewidth() for legend in legends
+             for line in legend.get_lines()}
+        ))
+    monkeypatch.setattr(pwin.canvas.figure, "savefig", savefig)
+    assert is_highlighted()
+    pwin.save_figure("plot.png")
+    assert saves == [({(2.0, base_zorder)}, {2.0})]
+    assert is_highlighted()
+
+    record_saves(pwin, monkeypatch, error=True)
+    with pytest.raises(OSError):
+        pwin.save_figure("plot.png")
+    assert is_highlighted()

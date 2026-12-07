@@ -7,7 +7,7 @@ Log Viewer - easy to use Qt-powered application for browsing .csv files or any [
 Features:
 - Intuitive user interface. There is no need to write any code just to see the log.
 - Multiple plot modes (merged plot / separated / manual).
-- Plotting of spectras, cursor measurements, MIN/MAX/RMS calculations, etc.
+- Plotting of spectras, signal panel with cursor measurements and MIN/MAX/RMS statistics, etc.
 
 ![plot2](./resource/screenshots/plot2.png "Main window & spectrum")
 ![plot1](./resource/screenshots/plot1.png "Plotting phase currents")
