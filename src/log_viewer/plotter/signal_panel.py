@@ -10,8 +10,8 @@ from matplotlib.colors import to_rgba
 from matplotlib.lines import Line2D
 from PyQt6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPointF, \
                          QSize, Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QAction, QColor, QFontDatabase, QIcon, QPainter, \
-                        QPalette, QPen, QPixmap
+from PyQt6.QtGui import QAction, QColor, QFontDatabase, QIcon, QImage, \
+                        QPainter, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import QAbstractItemView, QFrame, QGridLayout, \
                             QHBoxLayout, QHeaderView, QLabel, QSizePolicy, \
                             QSplitter, QTableWidget, QTableWidgetItem, \
@@ -109,22 +109,26 @@ def line_pixmap(color, linestyle, width: float, ratio: float = 1.0) -> QPixmap:
     'width' on a transparent pixmap of SAMPLE_SIZE for the device pixel
     'ratio'
     """
-    pixmap = QPixmap(round(SAMPLE_SIZE.width() * ratio),
-                     round(SAMPLE_SIZE.height() * ratio))
-    pixmap.setDevicePixelRatio(ratio)
-    pixmap.fill(Qt.GlobalColor.transparent)
+    image = QImage(round(SAMPLE_SIZE.width() * ratio),
+                   round(SAMPLE_SIZE.height() * ratio),
+                   QImage.Format.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.GlobalColor.transparent)
 
     pen = QPen(QColor.fromRgbF(*to_rgba(color)))
     pen.setStyle(_PEN_STYLES.get(linestyle, Qt.PenStyle.SolidLine))
     pen.setWidthF(min(max(width * 1.5, 1.5), 3.0))
     pen.setCapStyle(Qt.PenCapStyle.FlatCap)
 
-    painter = QPainter(pixmap)
+    painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(pen)
     middle = SAMPLE_SIZE.height() / 2
     painter.drawLine(QPointF(0, middle), QPointF(SAMPLE_SIZE.width(), middle))
     painter.end()
+    # The pixmap may get the format of the screen: the ratio is set after it
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(ratio)
     return pixmap
 
 def _value_text(value: float, info: SignalInfo) -> str:
