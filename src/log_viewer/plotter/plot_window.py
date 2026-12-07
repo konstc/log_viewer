@@ -1,38 +1,38 @@
 """ Plot window module """
 
-import enum
 from typing import Literal
 
 import matplotlib.pyplot as plt
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, \
-                                               NavigationToolbar2QT
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 import numpy as np
 import pandas as pd
-from PyQt6.QtCore import QPoint, Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QHeaderView, QMenu, QSplitter, QTreeWidget, \
-                            QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
 from .exceptions import PlotterInvalidData
-from .plotter_utils import prepare_merged_plot, get_plot_minmax, get_plot_rms
 from .signal_info import SignalInfo, format_value
+from .signal_panel import PanelOptions, PanelSignal, SignalPanel
+from .signal_stats import DEFAULT_METRICS
 from .toolbar import PlotterToolbar
 
+# Drawstyles of the plot window: matplotlib drawstyle and whether the value
+# between samples is held (True) or linearly interpolated (False)
 DRAWSTYLES = {
-    "steps": ("steps-post", "ffill"),
-    "lines": ("default", "linear"),
+    "steps": ("steps-post", True),
+    "lines": ("default", False),
 }
 
 # The Y axis of a single signal is labeled with the names of its values if
 # its value table is not longer than this
 MAX_ENUM_TICKS = 16
 
-def _legend_label(name: str, info: SignalInfo) -> str:
-    """
-    Gets the legend label of the signal 'name': "name [unit]" if it has a unit
-    """
-    return f"{name} [{info.unit}]" if info.unit else name
+# The line of the selected signal is this times wider than its base width
+HIGHLIGHT_WIDTH = 1.5
+
+# The statistics of the visible range are updated this long after the last
+# change of the view
+VIEW_UPDATE_MS = 100
 
 def _setup_y_axis(ax, infos: list[SignalInfo]) -> None:
     """
@@ -48,158 +48,37 @@ def _setup_y_axis(ax, infos: list[SignalInfo]) -> None:
         ax.set_yticks(values, labels=[format_value(value, infos[0])
                                       for value in values])
 
-class PlotProperty(enum.Enum):
+def series_arrays(plot: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """
-    Set of properties of the each signal (table columns)
+    Gets the sample times (the 1st column of 'plot') and the values (the 2nd
+    one) as float64 arrays sorted by time. Samples with a time or a value
+    which is not a number are dropped
     """
-    Signal = 0      # pylint: disable=invalid-name
-    Unit = 1        # pylint: disable=invalid-name
-    Value = 2       # pylint: disable=invalid-name
-    Max = 3         # pylint: disable=invalid-name
-    Min = 4         # pylint: disable=invalid-name
-    RMS = 5         # pylint: disable=invalid-name
+    t = pd.to_numeric(plot.iloc[:, 0], errors="coerce").to_numpy(np.float64)
+    y = pd.to_numeric(plot.iloc[:, 1], errors="coerce").to_numpy(np.float64)
+    invalid = np.isnan(t) | np.isnan(y)
+    if invalid.any():
+        t, y = t[~invalid], y[~invalid]
+    if np.any(t[1:] < t[:-1]):
+        order = np.argsort(t, kind="stable")
+        t, y = t[order], y[order]
+    return t, y
 
-    def __str__(self):
-        return f"{self.name}"
-
-class PlotPropertiesHeader(QHeaderView):
-    """
-    Property table header class with context menu for enable/disable some
-    properties
-    """
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(Qt.Orientation.Horizontal, parent)
-
-        self.setDefaultSectionSize(125)
-
-        self._max = QAction(str(PlotProperty.Max), self)
-        self._max.setCheckable(True)
-        self._max.setChecked(False)
-        self._max.triggered.connect(self.max_changed)
-
-        self._min = QAction(str(PlotProperty.Min), self)
-        self._min.setCheckable(True)
-        self._min.setChecked(False)
-        self._min.triggered.connect(self.min_changed)
-
-        self._rms = QAction(str(PlotProperty.RMS), self)
-        self._rms.setCheckable(True)
-        self._rms.setChecked(False)
-        self._rms.triggered.connect(self.rms_changed)
-
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.customContextMenuRequested.connect(self.context_menu)
-
-    @pyqtSlot(bool)
-    def max_changed(self, state: bool) -> None:
-        """
-        Change visibility of PlotProperty.Max property section
-
-        Slot for processing "triggered" signal from self._max
-        """
-        if state:
-            self.showSection(PlotProperty.Max.value)
-        else:
-            self.hideSection(PlotProperty.Max.value)
-
-    @pyqtSlot(bool)
-    def min_changed(self, state: bool) -> None:
-        """
-        Change visibility of PlotProperty.Min property section
-
-        Slot for processing "triggered" signal from self._min
-        """
-        if state:
-            self.showSection(PlotProperty.Min.value)
-        else:
-            self.hideSection(PlotProperty.Min.value)
-
-    @pyqtSlot(bool)
-    def rms_changed(self, state: bool) -> None:
-        """
-        Change visibility of PlotProperty.RMS property section
-
-        Slot for processing "triggered" signal from self._max
-        """
-        if state:
-            self.showSection(PlotProperty.RMS.value)
-        else:
-            self.hideSection(PlotProperty.RMS.value)
-
-    @pyqtSlot(QPoint)
-    def context_menu(self, point: QPoint) -> None:
-        """
-        Create and show context menu
-
-        Slot for processing "customContextMenuRequested" signal from self
-        """
-        menu = QMenu(self)
-        # pylint: disable-next=attribute-defined-outside-init
-        self.current_section = self.logicalIndexAt(point)
-        menu.addAction(self._max)
-        menu.addAction(self._min)
-        menu.addAction(self._rms)
-        menu.exec(self.mapToGlobal(point))
-
-class PlotProperties(QTreeWidget):
-    """
-    Signals properties table class
-    """
-
-    def __init__(self, signals: list[str], parent=None) -> None:
-        """
-        :param signals: list of signal names
-        """
-        super().__init__(parent)
-
-        self._signals = ["Cursor position"] + signals
-
-        self.setHeader(PlotPropertiesHeader(self))
-        self.setColumnCount(len(PlotProperty))
-        self.setHeaderLabels([str(k) for k in PlotProperty])
-
-        # Fill columns by default
-        cursor_row = [""] * len(PlotProperty)
-        cursor_row[PlotProperty.Signal.value] = "Cursor position"
-        cursor_row[PlotProperty.Value.value] = "N/A"
-        self.addTopLevelItem(QTreeWidgetItem(cursor_row))
-        for signal in self._signals[1:]:
-            row = ["N/A"] * len(PlotProperty)
-            row[PlotProperty.Signal.value] = signal
-            row[PlotProperty.Unit.value] = ""
-            self.addTopLevelItem(QTreeWidgetItem(row))
-
-        # Hide below columns by default
-        self.setColumnHidden(PlotProperty.Max.value, True)
-        self.setColumnHidden(PlotProperty.Min.value, True)
-        self.setColumnHidden(PlotProperty.RMS.value, True)
-
-    def set_property(self,
-                     signal: str,
-                     prop: PlotProperty,
-                     value: str) -> None:
-        """
-        Set current value 'value' of property 'prop' for signal with name
-        'signal'
-        """
-        if signal in self._signals:
-            self.topLevelItem(self._signals.index(signal)).setText(
-                prop.value, value
-            )
-
+# pylint: disable-next=too-many-instance-attributes
 class PlotWindow(QWidget):
     """
     Class of separate window with a plot
     """
 
     closed = pyqtSignal(str)
+    # Settings of the panel changed by the user: {"visible": bool,
+    # "metrics": list of metric ids}
+    panel_settings_changed = pyqtSignal(dict)
 
     # pylint: disable-next=too-many-locals,too-many-arguments,too-many-positional-arguments
     def __init__(self,
                  plot_set: list[list[pd.DataFrame]],
                  title: str,
-                 use_mpl_toolbar: bool = False,
                  cursor_style: str = "dashed",
                  cursor_width: float = 0.5,
                  cursor_color: str = "red",
@@ -208,7 +87,11 @@ class PlotWindow(QWidget):
                  linewidth: float = 1.0,
                  marker: str = "none",
                  drawstyle: Literal["steps", "lines"] = "lines",
-                 signal_info: dict[str, SignalInfo] | None = None) -> None:
+                 signal_info: dict[str, SignalInfo] | None = None,
+                 time_unit: str | None = None,
+                 spectrum: bool = False,
+                 panel_visible: bool = True,
+                 metrics: list[str] | None = None) -> None:
         """
         :param plot_set: Set of plot dataframes grouped by axes, e.g.
             [[df1, df2, df3]] - set of 3 dataframes on single axes,
@@ -216,8 +99,6 @@ class PlotWindow(QWidget):
             [[df1, df2], [df3]] - set of 3 dataframes, 2 on one axes, 1 on
             another one.
         :param title: Window title
-        :param use_mpl_toolbar: Use NavigationToolbar2QT from matplotlib as
-            toolbar (deprecated)
         :param cursor_style: Linestyle for cursor line
         :param cursor_width: Width of cursor line in px
         :param cursor_color: Color for cursor line
@@ -229,13 +110,18 @@ class PlotWindow(QWidget):
             (markers stay at the samples), "lines" to connect samples with
             straight lines
         :param signal_info: Metadata of the signals by their names: units are
-            shown in the legend, on the Y axes and in the property table,
-            names of values - on the Y axes and in the property table
+            shown on the Y axes and in the panel, names of values - on the Y
+            axes and in the panel
+        :param time_unit: Unit of the X axis ("s" or None if it is unknown)
+        :param spectrum: Signals are spectra: the X axis is a frequency
+        :param panel_visible: The signal panel is shown
+        :param metrics: Ids of the metrics shown in the statistics of the
+            panel, DEFAULT_METRICS if None
         """
 
         if drawstyle not in DRAWSTYLES:
             raise ValueError(f"Unknown drawstyle: {drawstyle}")
-        mpl_drawstyle, fill = DRAWSTYLES[drawstyle]
+        mpl_drawstyle, hold = DRAWSTYLES[drawstyle]
 
         super().__init__()
 
@@ -244,81 +130,70 @@ class PlotWindow(QWidget):
         plt.style.use(plotstyle)
 
         fig = Figure(layout="tight")
-        fig_rows = len(plot_set)
-        ax1 = fig.add_subplot(fig_rows, 1, 1)
-        cursor_axes = [ax1]
-
-        for plots_idx, plots in enumerate(plot_set):
-            if plots_idx > 0:
-                ax = fig.add_subplot(fig_rows, 1, plots_idx + 1, sharex=ax1)
-                cursor_axes.append(ax)
-            else:
-                ax = ax1
-            for plot in plots:
-                if len(plot.columns) != 2:
-                    raise PlotterInvalidData("Plot data is invalid")
-                plot.plot(
-                    plot.columns[0],
-                    plot.columns[1],
-                    ax=ax,
-                    label=_legend_label(plot.columns[1],
-                                        self.__info(plot.columns[1])),
-                    lw=linewidth,
-                    linestyle=linestyle,
-                    drawstyle=mpl_drawstyle,
-                    grid=True,
-                    marker=marker
-                )
-            _setup_y_axis(ax, [self.__info(plot.columns[1])
-                               for plot in plots])
-
-        self.plot_points = prepare_merged_plot(plot_set, fill)
+        self.signals = self.__plot(fig, plot_set, {
+            "lw": linewidth,
+            "linestyle": linestyle,
+            "drawstyle": mpl_drawstyle,
+            "marker": marker,
+        })
 
         self.canvas = FigureCanvasQTAgg(fig)
         self.canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.canvas.setFocus()
 
-        self.plot_properties = PlotProperties(list(self.plot_points.columns[1:]))
-        for col in self.plot_points.columns[1:]:
-            info = self.__info(col)
-            self.plot_properties.set_property(col, PlotProperty.Unit,
-                                              info.unit or "")
-            max_str, min_str = get_plot_minmax(self.plot_points, col, info)
-            self.plot_properties.set_property(col, PlotProperty.Min, min_str)
-            self.plot_properties.set_property(col, PlotProperty.Max, max_str)
-            rms_str = get_plot_rms(self.plot_points, col)
-            self.plot_properties.set_property(col, PlotProperty.RMS, rms_str)
-        # The unit column is useless if no signal has a unit
-        self.plot_properties.setColumnHidden(
-            PlotProperty.Unit.value,
-            not any(self.__info(col).unit
-                    for col in self.plot_points.columns[1:])
-        )
+        # The highlighted line with its base width and zorder
+        self._highlighted = None
+        # Lines are highlighted over all of them
+        self._top_zorder = max((signal.line.get_zorder()
+                                for signal in self.signals), default=2) + 1
+        self._view_timer = QTimer(self)
+        self._view_timer.setSingleShot(True)
+        self._view_timer.setInterval(VIEW_UPDATE_MS)
 
+        self.panel = SignalPanel(self.signals, PanelOptions(
+            hold=hold,
+            time_unit=time_unit,
+            spectrum=spectrum,
+            metrics=DEFAULT_METRICS if metrics is None else metrics,
+            cursor_color=cursor_color,
+            cursor_style=cursor_style,
+            cursor_width=cursor_width,
+        ))
+        self.toolbar = PlotterToolbar(self.canvas,
+                                      self.__snap_points(),
+                                      cursor_style=cursor_style,
+                                      cursor_width=cursor_width,
+                                      cursor_color=cursor_color,
+                                      panel_visible=panel_visible,
+                                      parent=self)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.canvas)
-        self.splitter.addWidget(self.plot_properties)
+        self.splitter.addWidget(self.panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setCollapsible(1, False)
+        # Shown after it is placed into the window: a widget without a parent
+        # would be shown as a separate window
+        self.panel.setVisible(panel_visible)
 
         # pylint: disable-next=invalid-name
         self.verticalLayout = QVBoxLayout(self)
-        if use_mpl_toolbar:
-            self.toolbar = NavigationToolbar2QT(parent=self,
-                                                canvas=self.canvas)
-            self.verticalLayout.addWidget(self.toolbar)
-            self.verticalLayout.addWidget(self.canvas)
-        else:
-            self.toolbar = PlotterToolbar(self.canvas,
-                                          self.plot_points,
-                                          cursor_style=cursor_style,
-                                          cursor_width=cursor_width,
-                                          cursor_color=cursor_color,
-                                          parent=self)
-            self.toolbar.tooldata_updated.connect(self.refresh_properties)
-            self.verticalLayout.addWidget(self.toolbar)
-            self.verticalLayout.addWidget(self.splitter)
+        self.verticalLayout.addWidget(self.toolbar)
+        self.verticalLayout.addWidget(self.splitter)
+        self.__connect_panel()
 
         self.setWindowTitle(title)
         self.show()
+
+    @property
+    def panel_settings(self) -> dict:
+        """
+        Gets the settings of the panel: {"visible": bool, "metrics": list of
+        metric ids}
+        """
+        return {"visible": not self.panel.isHidden(),
+                "metrics": self.panel.metrics}
 
     def __info(self, signal: str) -> SignalInfo:
         """
@@ -326,49 +201,129 @@ class PlotWindow(QWidget):
         """
         return self._signal_info.get(signal, SignalInfo())
 
+    def __plot(self,
+               fig: Figure,
+               plot_set: list[list[pd.DataFrame]],
+               line_kwargs: dict) -> list[PanelSignal]:
+        """
+        Plots 'plot_set' on the axes of 'fig' with lines of 'line_kwargs'.
+        Returns the plotted signals
+        """
+        signals = []
+        fig_rows = len(plot_set)
+        ax1 = fig.add_subplot(fig_rows, 1, 1)
+        for plots_idx, plots in enumerate(plot_set):
+            if plots_idx > 0:
+                ax = fig.add_subplot(fig_rows, 1, plots_idx + 1, sharex=ax1)
+            else:
+                ax = ax1
+            for plot in plots:
+                if len(plot.columns) != 2:
+                    raise PlotterInvalidData("Plot data is invalid")
+                name = plot.columns[1]
+                plot.plot(
+                    plot.columns[0],
+                    name,
+                    ax=ax,
+                    label=name,
+                    legend=False,
+                    grid=True,
+                    **line_kwargs
+                )
+                t, y = series_arrays(plot)
+                signals.append(PanelSignal(str(name), t, y,
+                                           ax.get_lines()[-1],
+                                           self.__info(name), plots_idx))
+            _setup_y_axis(ax, [self.__info(plot.columns[1])
+                               for plot in plots])
+        return signals
+
+    def __snap_points(self) -> np.ndarray:
+        """
+        Gets the sample times of the selected signal: the cursor snaps to them
+        """
+        if self.panel.selected is None:
+            return np.empty(0)
+        return self.signals[self.panel.selected].t
+
+    def __connect_panel(self) -> None:
+        """
+        Connects the panel with the toolbar and the canvas and shows the
+        selected signal on the plot
+        """
+        self.toolbar.cursor_moved.connect(self.panel.set_cursor)
+        self.toolbar.panel_toggled.connect(self.__panel_toggled)
+        self.panel.selection_changed.connect(self.__signal_selected)
+        self.panel.metrics_changed.connect(self.__emit_panel_settings)
+        if self.panel.selected is not None:
+            self.__highlight(self.panel.selected)
+
+        # Reading the limits autoscales the axes, so their change is
+        # connected later
+        self.panel.set_view_range(*self.canvas.figure.axes[0].get_xlim())
+        self._view_timer.timeout.connect(self.__update_view)
+        for ax in self.canvas.figure.axes:
+            ax.callbacks.connect("xlim_changed", self.__view_changed)
+
+    def __highlight(self, index: int) -> None:
+        """
+        Draws the line of the signal 'index' wider and over the other lines,
+        restores the previously highlighted line
+        """
+        if self._highlighted is not None:
+            line, width, zorder = self._highlighted
+            line.set_linewidth(width)
+            line.set_zorder(zorder)
+        line = self.signals[index].line
+        self._highlighted = (line, line.get_linewidth(), line.get_zorder())
+        line.set_linewidth(line.get_linewidth() * HIGHLIGHT_WIDTH)
+        line.set_zorder(self._top_zorder)
+        self.canvas.draw_idle()
+
+    @pyqtSlot(int)
+    def __signal_selected(self, index: int) -> None:
+        """
+        Highlights the selected signal 'index' and snaps the cursor to its
+        samples
+
+        Slot for processing "selection_changed" signal from self.panel
+        """
+        self.__highlight(index)
+        self.toolbar.set_snap_points(self.signals[index].t)
+
+    def __view_changed(self, _ax) -> None:
+        """
+        Restarts the delay of the update of the view statistics
+
+        Callback of "xlim_changed" event of the axes
+        """
+        self._view_timer.start()
+
     @pyqtSlot()
-    def refresh_properties(self) -> None:
+    def __update_view(self) -> None:
         """
-        Refresh property table. Used only if use_mpl_toolbar = False.
+        Updates the statistics of the visible range in the panel
 
-        Slot for processing "tooldata_updated" signal from self.toolbar
+        Slot for processing "timeout" signal from self._view_timer
         """
-        tooldata = self.toolbar.tooldata
-        ts_col = self.plot_points.columns[0]
-        view_df = self.plot_points[
-            (self.plot_points[ts_col] >= tooldata.view_xlim_left) &
-            (self.plot_points[ts_col] <= tooldata.view_xlim_right)
-        ]
+        self.panel.set_view_range(*self.canvas.figure.axes[0].get_xlim())
 
-        # Current position processing
-        if np.isnan(tooldata.cursor_pos):
-            cursor_pos_str = "N/A"
-            for col in self.plot_points.columns[1:]:
-                self.plot_properties.set_property(
-                    col, PlotProperty.Value, cursor_pos_str
-                )
-        else:
-            cursor_pos_str = str(tooldata.cursor_pos)
-            cursor_df = self.plot_points.loc[
-                self.plot_points[ts_col] == tooldata.cursor_pos
-            ]
-            for col_idx, col in enumerate(cursor_df.columns[1:]):
-                cur_data = cursor_df.iloc[0, col_idx + 1]
-                self.plot_properties.set_property(
-                    col, PlotProperty.Value,
-                    format_value(cur_data, self.__info(col))
-                )
-        self.plot_properties.set_property(
-            "Cursor position", PlotProperty.Value, cursor_pos_str
-        )
+    @pyqtSlot(bool)
+    def __panel_toggled(self, visible: bool) -> None:
+        """
+        Shows or hides the panel
 
-        # Max/Min/RMS processing
-        for col in view_df.columns[1:]:
-            pmax, pmin = get_plot_minmax(view_df, col, self.__info(col))
-            prms = get_plot_rms(view_df, col)
-            self.plot_properties.set_property(col, PlotProperty.Max, pmax)
-            self.plot_properties.set_property(col, PlotProperty.Min, pmin)
-            self.plot_properties.set_property(col, PlotProperty.RMS, prms)
+        Slot for processing "panel_toggled" signal from self.toolbar
+        """
+        self.panel.setVisible(visible)
+        self.__emit_panel_settings()
+
+    @pyqtSlot()
+    def __emit_panel_settings(self) -> None:
+        """
+        Emits the changed settings of the panel
+        """
+        self.panel_settings_changed.emit(self.panel_settings)
 
     # pylint: disable-next=invalid-name
     def closeEvent(self, _) -> None:

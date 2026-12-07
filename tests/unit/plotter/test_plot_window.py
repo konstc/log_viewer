@@ -1,13 +1,12 @@
 """ Unit-tests for plot_window.py entities """
 
-from matplotlib.lines import STEP_LOOKUP_MAP
 import numpy as np
 import pandas as pd
 import pytest
 
 # modules under test
-from plotter import PlotProperty, PlotProperties, PlotPropertiesHeader, \
-                    PlotWindow, SignalInfo, prepare_merged_plot
+from plotter import PlotWindow, SignalInfo, SignalPanel
+from plotter.plot_window import DRAWSTYLES, series_arrays
 
 def enum_plot_set() -> list[list[pd.DataFrame]]:
     """
@@ -28,28 +27,12 @@ def signal_lines(pwin: PlotWindow) -> dict:
             for ax in pwin.canvas.figure.axes for line in ax.get_lines()
             if not line.get_label().startswith("_")}
 
-def property_text(pwin: PlotWindow, signal: str, prop: PlotProperty) -> str:
+def axes_labels(pwin: PlotWindow) -> list[tuple[list[str], str]]:
     """
-    Gets the text of the property 'prop' of 'signal' of 'pwin'
-    """
-    props = pwin.plot_properties
-    # pylint: disable-next=protected-access
-    return props.topLevelItem(props._signals.index(signal)).text(prop.value)
-
-def property_value(pwin: PlotWindow, signal: str) -> str:
-    """
-    Gets the text of the Value property of 'signal' of 'pwin'
-    """
-    return property_text(pwin, signal, PlotProperty.Value)
-
-def axes_labels(pwin: PlotWindow) -> list[tuple[list[str], list[str], str]]:
-    """
-    Gets the labels of plot lines, the legend texts and the Y label of each
-    axes of 'pwin'
+    Gets the labels of plot lines and the Y label of each axes of 'pwin'
     """
     return [([line.get_label() for line in ax.get_lines()
               if not line.get_label().startswith("_")],
-             [text.get_text() for text in ax.get_legend().get_texts()],
              ax.get_ylabel())
             for ax in pwin.canvas.figure.axes]
 
@@ -61,106 +44,76 @@ def ytick_labels(pwin: PlotWindow) -> list[list[str]]:
     return [[label.get_text() for label in ax.get_yticklabels()]
             for ax in pwin.canvas.figure.axes]
 
-def drawn_step_height(line, pos: float) -> float:
+def test_plot_window(setup_plot_list, make_plot_window):
     """
-    Gets the height of the drawn step of 'line' at 'pos': the last vertex of
-    the path drawn by matplotlib for the drawstyle of 'line' at or before
-    'pos'. NaN before the first vertex
+    Unit-tests for PlotWindow with the signal panel
+
+    Step 0: Instantiate a PlotWindow with setup_plot_list fixture (an empty
+        plot list and two series with unsorted timestamps)
+    Step 1: Check that each signal has float64 samples sorted by time, its
+        own line, metadata and the index of its axes
+    Step 2: Check that the panel is placed next to the canvas in the splitter
+        and none of them can be collapsed
+    Step 3: Check that the toolbar has the checked "Signals" button
+    Step 4: Check that the axes have no legends: the panel shows the names
+        and the lines of the signals
     """
-    xs, ys = STEP_LOOKUP_MAP[line.get_drawstyle()](line.get_xdata(),
-                                                   line.get_ydata())
-    drawn = ys[xs <= pos]
-    return drawn[-1] if len(drawn) else np.nan
+    pwin = make_plot_window(setup_plot_list)
 
-# pylint: disable-next=unused-argument
-def test_plot_window(setup_plot_list, qtbot):
+    assert [signal.name for signal in pwin.signals] == ["sig1", "sig2"]
+    sig1, sig2 = pwin.signals
+    assert sig1.t.dtype == np.float64 and sig1.y.dtype == np.float64
+    assert list(sig1.t) == [0, 2, 4] and list(sig1.y) == [0, 2, 4]
+    assert list(sig2.t) == [1, 3, 5] and list(sig2.y) == [0, 2, 4]
+    axes = pwin.canvas.figure.axes
+    assert sig1.line in axes[1].get_lines()
+    assert sig2.line in axes[2].get_lines()
+    assert (sig1.plot, sig2.plot) == (1, 2)
+    assert (sig1.ax, sig2.ax) == (axes[1], axes[2])
+    assert sig1.info == SignalInfo()
+
+    assert isinstance(pwin.panel, SignalPanel)
+    assert pwin.splitter.widget(0) is pwin.canvas
+    assert pwin.splitter.widget(1) is pwin.panel
+    assert not pwin.splitter.isCollapsible(0)
+    assert not pwin.splitter.isCollapsible(1)
+    assert pwin.panel.sizeHint().width() == 300
+    assert not pwin.panel.isHidden()
+
+    # pylint: disable-next=protected-access
+    panel_action = pwin.toolbar._actions["_panel"]
+    assert panel_action.text() == "Signals"
+    assert panel_action.isCheckable() and panel_action.isChecked()
+
+    pwin.canvas.draw()
+    assert all(ax.get_legend() is None for ax in axes)
+
+def test_series_arrays():
     """
-    Unit-tests for PlotWindow methods with subobjects
+    Unit-test for series_arrays() function
 
-    Step 0: Instantiate a PlotWindow with setup_plot_list fixture
-    Step 1: Check that the header object of plot_properties has a
-        PlotPropertiesHeader type
-    Step 2: Check that the header has "_max", "_min" and "_rms" attributes
-    Step 3: Check that all above attributes is not checked
-    Step 4-6: Check that corresponding sections are hidden when corresponding
-        signals are emitted
-    Step 7: Check that the plot_properties attribute of the PlotWindow object
-        has a PlotProperties type
-    Step 8: Check that props._signals corresponds to setup_plot_list fixture
-    Step 9: Check initial states of all properties
-    Step 10-12: Check that set_property() method sets the corresponding
-        signal's property
+    Step 0: Check that unsorted samples are sorted by time, the order of the
+        samples with the same time is kept
+    Step 1: Check that samples with a time or a value which is not a number
+        are dropped
     """
-    pwin = PlotWindow(setup_plot_list, "Test PlotWindow")
+    t, y = series_arrays(pd.DataFrame({"ts": [3, 1, 2, 1],
+                                       "sig": [30, 10, 20, 11]}))
+    assert list(t) == [1, 1, 2, 3] and list(y) == [10, 11, 20, 30]
+    assert t.dtype == np.float64 and y.dtype == np.float64
 
-    # PlotPropertiesHeader tests
+    t, y = series_arrays(pd.DataFrame({"ts": ["0", "x", "2", "3"],
+                                       "sig": [0.5, 1, None, 3]}))
+    assert list(t) == [0, 3] and list(y) == [0.5, 3]
 
-    props_head = pwin.plot_properties.header()
-    assert isinstance(props_head, PlotPropertiesHeader)
+    t, y = series_arrays(pd.DataFrame({"ts": [], "sig": []}))
+    assert t.size == 0 and y.size == 0
 
-    assert hasattr(props_head, "_max")
-    assert hasattr(props_head, "_min")
-    assert hasattr(props_head, "_rms")
-
-    # pylint: disable=protected-access
-    assert not props_head._max.isChecked()
-    assert not props_head._min.isChecked()
-    assert not props_head._rms.isChecked()
-
-    props_head._max.triggered.emit(True)
-    assert not props_head.isSectionHidden(PlotProperty.Max.value)
-    props_head._max.triggered.emit(False)
-    assert props_head.isSectionHidden(PlotProperty.Max.value)
-
-    props_head._min.triggered.emit(True)
-    assert not props_head.isSectionHidden(PlotProperty.Min.value)
-    props_head._min.triggered.emit(False)
-    assert props_head.isSectionHidden(PlotProperty.Min.value)
-
-    props_head._rms.triggered.emit(True)
-    assert not props_head.isSectionHidden(PlotProperty.RMS.value)
-    props_head._rms.triggered.emit(False)
-    assert props_head.isSectionHidden(PlotProperty.RMS.value)
-
-    # PlotProperties tests
-
-    props = pwin.plot_properties
-    assert isinstance(props, PlotProperties)
-
-    assert props._signals == ["Cursor position", "sig1", "sig2"]
-    for idx, sig in enumerate(props._signals):
-        assert props.topLevelItem(idx).text(PlotProperty.Signal.value) == sig
-        assert props.topLevelItem(idx).text(PlotProperty.Value.value) == "N/A"
-    for idx, sig in enumerate(props._signals[1:], start=1):
-        assert props.topLevelItem(idx).text(PlotProperty.Max.value) != "N/A"
-        assert props.topLevelItem(idx).text(PlotProperty.Min.value) != "N/A"
-        assert props.topLevelItem(idx).text(PlotProperty.RMS.value) != "N/A"
-
-    props.set_property("sig1", PlotProperty.Max, "10.0")
-    assert props.topLevelItem(props._signals.index("sig1")).text(
-        PlotProperty.Max.value
-    ) == "10.0"
-
-    props.set_property("sig1", PlotProperty.Min, "10.0")
-    assert props.topLevelItem(props._signals.index("sig1")).text(
-        PlotProperty.Min.value
-    ) == "10.0"
-
-    props.set_property("sig1", PlotProperty.RMS, "10.0")
-    assert props.topLevelItem(props._signals.index("sig1")).text(
-        PlotProperty.RMS.value
-    ) == "10.0"
-
-    # Process pending canvas redraws before the window is deleted
-    pwin.close()
-    qtbot.wait(10)
-
-@pytest.mark.parametrize("drawstyle, mpl_drawstyle, fill", [
-    ("steps", "steps-post", "ffill"),
-    ("lines", "default", "linear"),
+@pytest.mark.parametrize("drawstyle, mpl_drawstyle", [
+    ("steps", "steps-post"),
+    ("lines", "default"),
 ])
-# pylint: disable-next=unused-argument
-def test_plot_window_drawstyle(drawstyle, mpl_drawstyle, fill, qtbot):
+def test_plot_window_drawstyle(drawstyle, mpl_drawstyle, make_plot_window):
     """
     Unit-test for the drawstyle of PlotWindow
 
@@ -168,11 +121,9 @@ def test_plot_window_drawstyle(drawstyle, mpl_drawstyle, fill, qtbot):
     Step 1: Check that lines of all signals on all axes have 'mpl_drawstyle'
     Step 2: Check that markers are enabled and the line data are the samples
         of the signals, i.e. markers are drawn at the samples
-    Step 3: Check that the plot points are merged with 'fill'
     """
     plot_set = enum_plot_set()
-    pwin = PlotWindow(plot_set, "Test PlotWindow", marker="x",
-                      drawstyle=drawstyle)
+    pwin = make_plot_window(plot_set, marker="x", drawstyle=drawstyle)
 
     lines = signal_lines(pwin)
     assert sorted(lines) == ["mode", "state"]
@@ -183,44 +134,7 @@ def test_plot_window_drawstyle(drawstyle, mpl_drawstyle, fill, qtbot):
             assert line.get_marker() == "x"
             assert list(line.get_xdata()) == list(plot.iloc[:, 0])
             assert list(line.get_ydata()) == list(plot.iloc[:, 1])
-
-    assert pwin.plot_points.equals(prepare_merged_plot(plot_set, fill))
-
-    pwin.close()
-    qtbot.wait(10)
-
-# pylint: disable-next=unused-argument
-def test_plot_window_steps_cursor_value(qtbot):
-    """
-    Unit-test for values under the cursor of PlotWindow with "steps"
-    drawstyle
-
-    Step 0: Instantiate a PlotWindow with "steps" drawstyle
-    Step 1: Place the cursor at each plot point and check that the value of
-        each signal is the height of its drawn step at the cursor position,
-        and "N/A" before the first sample of the signal
-    Step 2: Check that a value between samples is not interpolated
-    """
-    pwin = PlotWindow(enum_plot_set(), "Test PlotWindow", drawstyle="steps")
-    lines = signal_lines(pwin)
-
-    for pos in pwin.plot_points["timestamp"]:
-        pwin.toolbar.tooldata.cursor_pos = pos
-        pwin.refresh_properties()
-        assert property_value(pwin, "Cursor position") == str(pos)
-        for name, line in lines.items():
-            height = drawn_step_height(line, pos)
-            if np.isnan(height):
-                assert property_value(pwin, name) == "N/A"
-            else:
-                assert float(property_value(pwin, name)) == height
-
-    pwin.toolbar.tooldata.cursor_pos = 5
-    pwin.refresh_properties()
-    assert property_value(pwin, "state") == "2.0"
-
-    pwin.close()
-    qtbot.wait(10)
+    assert DRAWSTYLES[drawstyle][0] == mpl_drawstyle
 
 def test_plot_window_unknown_drawstyle(setup_plot_list):
     """
@@ -254,73 +168,47 @@ UNITS_INFO = {
     "ratio": SignalInfo(comment="No unit"),
 }
 
-# pylint: disable-next=unused-argument
-def test_plot_window_units(qtbot):
+def test_plot_window_units(make_plot_window):
     """
     Unit-test for units of signals in PlotWindow
 
     Step 0: Instantiate a PlotWindow with units of signals
-    Step 1: Check that the legend shows "name [unit]" for signals with a unit
-        and the name for the others
+    Step 1: Check that the lines are labeled with the names of the signals
     Step 2: Check the Y labels: the unit shared by all signals of the axes,
         unique units joined by commas, empty without units
-    Step 3: Check that the Unit column follows the Signal column, is shown
-        and contains units of signals
+    Step 3: Check that the signals keep their names and get their metadata
     """
-    pwin = PlotWindow(units_plot_set(), "Test PlotWindow",
-                      signal_info=UNITS_INFO)
+    pwin = make_plot_window(units_plot_set(), signal_info=UNITS_INFO)
 
     assert axes_labels(pwin) == [
-        (["speed [km/h]", "limit [km/h]"],
-         ["speed [km/h]", "limit [km/h]"], "km/h"),
-        (["rpm [rpm]", "torque [Nm]", "ratio"],
-         ["rpm [rpm]", "torque [Nm]", "ratio"], "rpm, Nm"),
-        (["counter"], ["counter"], ""),
+        (["speed", "limit"], "km/h"),
+        (["rpm", "torque", "ratio"], "rpm, Nm"),
+        (["counter"], ""),
+    ]
+    assert [signal.name for signal in pwin.signals] == [
+        "speed", "limit", "rpm", "torque", "ratio", "counter"
+    ]
+    assert [signal.info for signal in pwin.signals] == [
+        UNITS_INFO.get(signal.name, SignalInfo()) for signal in pwin.signals
     ]
 
-    props = pwin.plot_properties
-    assert PlotProperty.Unit.value == PlotProperty.Signal.value + 1
-    assert props.headerItem().text(PlotProperty.Unit.value) == "Unit"
-    assert not props.isColumnHidden(PlotProperty.Unit.value)
-    assert {sig: property_text(pwin, sig, PlotProperty.Unit)
-            for sig in ["Cursor position", "speed", "limit", "rpm", "torque",
-                        "ratio", "counter"]} == {
-        "Cursor position": "", "speed": "km/h", "limit": "km/h", "rpm": "rpm",
-        "torque": "Nm", "ratio": "", "counter": ""
-    }
-    # Plot points are not renamed: names of signals are the keys
-    assert list(pwin.plot_points.columns) == [
-        "timestamp", "speed", "limit", "rpm", "torque", "ratio", "counter"
-    ]
-
-    pwin.close()
-    qtbot.wait(10)
-
-# pylint: disable-next=unused-argument
-def test_plot_window_without_signal_info(qtbot):
+def test_plot_window_without_signal_info(make_plot_window):
     """
     Unit-test for PlotWindow without metadata of signals
 
     Step 0: Instantiate a PlotWindow without signal_info
-    Step 1: Check that the legend shows names, Y labels are empty and the
-        Unit column is hidden and empty
+    Step 1: Check that Y labels are empty and the values of the list of the
+        panel have no units
     """
-    pwin = PlotWindow(units_plot_set(), "Test PlotWindow")
+    pwin = make_plot_window(units_plot_set())
 
-    for lines, legend, ylabel in axes_labels(pwin):
-        assert legend == lines
-        assert " [" not in "".join(lines)
-        assert ylabel == ""
-    assert pwin.plot_properties.isColumnHidden(PlotProperty.Unit.value)
-    assert property_text(pwin, "speed", PlotProperty.Unit) == ""
-
-    pwin.close()
-    qtbot.wait(10)
+    assert all(ylabel == "" for _, ylabel in axes_labels(pwin))
+    assert all(pwin.panel.item(idx).text(1) == ""
+               for idx in range(len(pwin.signals)))
 
 STATES = {0: "Off", 1: "On", 2: "Error", 3: "N/A"}
 
-# pylint: disable-next=unused-argument
-def test_plot_window_enum_ticks(qtbot):
+def test_plot_window_enum_ticks(make_plot_window):
     """
     Unit-test for Y ticks of signals with value tables in PlotWindow
 
@@ -342,47 +230,9 @@ def test_plot_window_enum_ticks(qtbot):
         "gear": SignalInfo(choices={0: "N", 1: "D"}),
         "code": SignalInfo(choices={val: f"C{val}" for val in range(17)}),
     }
-    pwin = PlotWindow(plot_set, "Test PlotWindow", signal_info=info)
+    pwin = make_plot_window(plot_set, signal_info=info)
 
     state_ticks, mode_ticks, code_ticks = ytick_labels(pwin)
     assert state_ticks == ["0 (Off)", "1 (On)", "2 (Error)", "3 (N/A)"]
     assert list(pwin.canvas.figure.axes[0].get_yticks()) == [0, 1, 2, 3]
     assert not any("(" in label for label in mode_ticks + code_ticks)
-
-    pwin.close()
-    qtbot.wait(10)
-
-@pytest.mark.parametrize("drawstyle, cursor_pos, expected", [
-    ("steps", 5,  "2 (Error)"),
-    ("steps", 10, "3 (N/A)"),
-    ("lines", 5,  "2.5"),
-])
-# pylint: disable-next=unused-argument
-def test_plot_window_choices_properties(drawstyle, cursor_pos, expected,
-                                        qtbot):
-    """
-    Unit-test for properties of signals with value tables in PlotWindow
-
-    Step 0: Instantiate a PlotWindow with a signal with a value table and a
-        signal without it
-    Step 1: Check that Max and Min of the signal with the value table are
-        shown with names of values, RMS is a plain number
-    Step 2: Place the cursor and check that the value under it is shown with
-        its name if it is an integer value present in the table
-    Step 3: Check that values of the signal without a value table are plain
-        numbers
-    """
-    pwin = PlotWindow(enum_plot_set(), "Test PlotWindow", drawstyle=drawstyle,
-                      signal_info={"state": SignalInfo(choices=STATES)})
-
-    pwin.toolbar.tooldata.cursor_pos = cursor_pos
-    pwin.refresh_properties()
-    assert property_value(pwin, "state") == expected
-    assert property_text(pwin, "state", PlotProperty.Max) == "3 (N/A)"
-    assert property_text(pwin, "state", PlotProperty.Min) == "2 (Error)"
-    float(property_text(pwin, "state", PlotProperty.RMS))
-    assert property_text(pwin, "mode", PlotProperty.Max) == "1.0"
-    assert property_text(pwin, "mode", PlotProperty.Min) == "0.0"
-
-    pwin.close()
-    qtbot.wait(10)

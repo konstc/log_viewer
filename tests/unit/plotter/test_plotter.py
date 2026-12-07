@@ -10,8 +10,8 @@ import pytest
 
 # modules under test
 from plotter import BasePlotter, SimpleCsvPlotter, J1939DumpPlotter, \
-                    LogOpenProgress, PlotProperty, PlotWindow, \
-                    PlotterInitError, PlotterPlotError, SignalInfo
+                    LogOpenProgress, PlotWindow, PlotterInitError, \
+                    PlotterPlotError, SignalInfo
 from plotter.plotter import _signal_dtype
 
 def test_base_plotter_init():
@@ -170,6 +170,44 @@ def test_plotter_default_drawstyle():
     """
     assert J1939DumpPlotter.DEFAULT_DRAWSTYLE == "steps"
     assert SimpleCsvPlotter.DEFAULT_DRAWSTYLE == "lines"
+
+def test_plotter_time_unit():
+    """
+    Unit-test for TIME_UNIT of plotters
+
+    Check that timestamps of J1939 dumps are in seconds, while the unit of
+    the CSV timestamp column is unknown
+    """
+    assert J1939DumpPlotter.TIME_UNIT == "s"
+    assert SimpleCsvPlotter.TIME_UNIT is None
+    assert BasePlotter.TIME_UNIT is None
+
+@pytest.mark.parametrize("kind, spectrum, time_unit", [
+    ("csv",   False, None),
+    ("j1939", False, "s"),
+    ("j1939", True,  None),
+])
+def test_plotter_window_options(kind, spectrum, time_unit, request,
+                                monkeypatch):
+    """
+    Unit-test for the options of the plot window passed by BasePlotter.plot()
+
+    Check that the time unit of the plotter (none for a spectrum), the
+    spectrum flag and the panel settings are passed to the plot window, the
+    default panel settings are passed if they are not given
+    """
+    windows = []
+    monkeypatch.setattr("plotter.plotter.PlotWindow",
+                        lambda **kwargs: windows.append(kwargs))
+    plotter, var = open_plotter(kind, request)
+
+    plotter.plot([[var]], spectrum, panel_visible=False, metrics=["rms"])
+    plotter.plot([[var]], spectrum)
+    for kwargs in windows:
+        assert kwargs["time_unit"] == time_unit
+        assert kwargs["spectrum"] == spectrum
+    assert [(kwargs["panel_visible"], kwargs["metrics"])
+            for kwargs in windows] == [(False, ["rms"]), (True, None)]
 
 # pylint: disable-next=unused-argument
 def test_j1939_dump_plotter(setup_j1939_dump_file, qtbot):
@@ -499,10 +537,12 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
 
     Step 0: Plot a signal with a unit and a signal with a value table on
         separate axes
-    Step 1: Check that the unit is shown in the legend, on the Y axis and in
-        the property table, the values - on the Y axis
+    Step 1: Check that the unit is shown on the Y axis and in the panel, the
+        values - on the Y axis and in the panel, the cursor position is shown
+        in seconds
     Step 2: Plot spectra of the same signals
-    Step 3: Check that neither units nor values are shown
+    Step 3: Check that neither units nor values are shown, the cursor
+        position is a frequency
     """
     plotter = open_example_dump(tmp_path)
     vars_set = [[TX + "TxSignal1"], [TX + "TxSignal2"]]
@@ -510,13 +550,17 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     pwin = plotter.plot(vars_set, False)
     pwin.canvas.draw()
     unit_ax, enum_ax = pwin.canvas.figure.axes
-    assert unit_ax.get_lines()[0].get_label() == TX + "TxSignal1 [unit]"
+    assert unit_ax.get_lines()[0].get_label() == TX + "TxSignal1"
     assert unit_ax.get_ylabel() == "unit"
     assert [label.get_text() for label in enum_ax.get_yticklabels()] == \
            ["0 (Off)", "1 (N/A)", "2 (N/A)", "3 (On)"]
-    props = pwin.plot_properties
-    assert not props.isColumnHidden(PlotProperty.Unit.value)
-    assert props.topLevelItem(1).text(PlotProperty.Unit.value) == "unit"
+    panel = pwin.panel
+    assert [panel.item(idx).text(1) for idx in range(2)] == ["unit", ""]
+    assert panel.stats_header.unit.text() == "[unit]"
+    panel.set_cursor(3.0)
+    assert [panel.item(idx).text(1) for idx in range(2)] == \
+           ["3 unit", "3 (On)"]
+    assert panel.cursor_rows["c1"].x.text() == "3.000000 s"
     pwin.close()
     qtbot.wait(10)
 
@@ -527,8 +571,11 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
         assert ax.get_ylabel() == ""
         assert not any("(" in label.get_text()
                        for label in ax.get_yticklabels())
-    props = pwin.plot_properties
-    assert props.isColumnHidden(PlotProperty.Unit.value)
-    assert props.topLevelItem(1).text(PlotProperty.Unit.value) == ""
+    panel = pwin.panel
+    assert [panel.item(idx).text(1) for idx in range(2)] == ["", ""]
+    assert panel.stats_header.unit.isHidden()
+    panel.set_cursor(0.25)
+    assert panel.cursor_rows["c1"].x.text() == "0.25"
+    assert "(" not in panel.item(1).text(1)
     pwin.close()
     qtbot.wait(10)

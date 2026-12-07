@@ -12,7 +12,6 @@ APP_SETTINGS_SCHEMA = {
                 "linewidth": {"enum": [0.5, 1.0, 1.5, 2.0]},
                 "marker": {"type": "boolean"},
                 "drawstyle": {"enum": ["auto", "steps", "lines"]},
-                "use_mpl_toolbar": {"type": "boolean"},
                 "cursor": {
                     "type": "object",
                     "properties": {
@@ -23,10 +22,21 @@ APP_SETTINGS_SCHEMA = {
                                            "magenta", "yellow", "black"]}
                     },
                     "required": ["style", "width", "color"]
+                },
+                "panel": {
+                    "type": "object",
+                    "properties": {
+                        "visible": {"type": "boolean"},
+                        # Ids of the metrics of the statistics, unknown ones
+                        # are ignored
+                        "metrics": {"type": "array",
+                                    "items": {"type": "string"}}
+                    },
+                    "required": ["visible", "metrics"]
                 }
             },
             "required": ["style", "linestyle", "linewidth", "marker",
-                         "drawstyle", "use_mpl_toolbar", "cursor"]
+                         "drawstyle", "cursor", "panel"]
         },
         "simple_csv": {
             "type": "object",

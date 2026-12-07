@@ -6,11 +6,14 @@
         "linewidth": 1.0,
         "marker": false,
         "drawstyle": "auto",
-        "use_mpl_toolbar": false,
         "cursor": {
             "style": "dashed",
             "width": 0.75,
             "color": "magenta"
+        },
+        "panel": {
+            "visible": true,
+            "metrics": ["min", "max", "rms"]
         }
     },
     "simple_csv": {

@@ -32,6 +32,8 @@ class BasePlotter(ABC):
     TIMESTAMP_DEFAULT = "timestamp"
     # Drawstyle used by plot() for drawstyle="auto"
     DEFAULT_DRAWSTYLE: Literal["steps", "lines"] = "lines"
+    # Unit of the timestamps: "s" or None if it is unknown
+    TIME_UNIT: str | None = None
 
     def __init__(self,
                  filename: os.PathLike[str]) -> None:
@@ -92,17 +94,21 @@ class BasePlotter(ABC):
              linestyle: str = "solid",
              linewidth: float = 1.0,
              marker: str = "none",
-             use_mpl_toolbar: bool = False,
              cursor_style: str = "dashed",
              cursor_width: float = 0.5,
              cursor_color: str = "red",
-             drawstyle: Literal["auto", "steps", "lines"] = "auto"
+             drawstyle: Literal["auto", "steps", "lines"] = "auto",
+             panel_visible: bool = True,
+             metrics: list[str] | None = None
              ) -> PlotWindow:
         """
         Performs plotting
 
         :param drawstyle: "steps", "lines" or "auto" for DEFAULT_DRAWSTYLE of
             the plotter. Spectrum is always drawn with lines.
+        :param panel_visible: The signal panel of the window is shown
+        :param metrics: Ids of the metrics shown in the statistics of the
+            panel, the default ones if None
         """
         if not self._opened:
             raise PlotterPlotError
@@ -140,7 +146,6 @@ class BasePlotter(ABC):
         return PlotWindow(
             plot_set=plot_set,
             title="Plot: " + str(vars_set),
-            use_mpl_toolbar=use_mpl_toolbar,
             cursor_style=cursor_style,
             cursor_width=cursor_width,
             cursor_color=cursor_color,
@@ -149,7 +154,12 @@ class BasePlotter(ABC):
             linewidth=linewidth,
             marker=marker,
             drawstyle=drawstyle,
-            signal_info=signal_info
+            signal_info=signal_info,
+            # The X axis of a spectrum is a frequency
+            time_unit=None if spectrum else self.TIME_UNIT,
+            spectrum=spectrum,
+            panel_visible=panel_visible,
+            metrics=metrics
         )
 
 class SimpleCsvPlotter(BasePlotter):
@@ -159,6 +169,8 @@ class SimpleCsvPlotter(BasePlotter):
 
     # CSV columns are usually sampled values of continuous signals
     DEFAULT_DRAWSTYLE = "lines"
+    # The timestamp column may be in any units or just a row number
+    TIME_UNIT = None
 
     def __init__(self,
                  filename: os.PathLike[str],
@@ -298,6 +310,7 @@ class J1939DumpPlotter(BasePlotter):
     BUFFER_ROWS = 1024
     BATCH_FRAMES = 1000
     DEFAULT_DRAWSTYLE = "steps"
+    TIME_UNIT = "s"
 
     def __init__(self,
                  filename: os.PathLike[str],
@@ -370,8 +383,8 @@ class J1939DumpPlotter(BasePlotter):
 
     def _get_series(self, var: str) -> pd.DataFrame:
         key, sig = self._vars[var]
-        # Signals are stored in compact dtypes, but plot utils (e.g. RMS)
-        # expect float values to avoid integer overflows
+        # Signals are stored in compact dtypes, but the plot window (e.g. RMS)
+        # expects float values to avoid integer overflows
         return self._frames[key][[self._timestamp, sig]].dropna(
             subset=sig
         ).astype({sig: numpy.float64}).rename(columns={sig: var})
