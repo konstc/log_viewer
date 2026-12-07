@@ -42,26 +42,33 @@ def test_settings_dialog_mode_changed(setup_settings_data, qtbot):
     assert not settings._ui.tabWidget.isTabEnabled(2)
 
 # pylint: disable-next=unused-argument
-def test_settings_dialog_use_mpl_toolbar_changed(setup_settings_data, qtbot):
+def test_settings_dialog_cursor(setup_settings_data, qtbot):
     """
-    Unit-tests for SettingsDialog.use_mpl_toolbar_changed()
+    Unit-tests for the cursor settings of SettingsDialog
 
     Step 0: Instantiate a SettingsDialog object
-    Step 1: Call SettingsDialog.use_mpl_toolbar_changed(2)
-    Step 2: Check that corresponding QComboBoxes are disabled
-    Step 3: Call SettingsDialog.use_mpl_toolbar_changed(0)
-    Step 4: Check that corresponding QComboBoxes are enabled
+    Step 1: Check that the cursor settings are shown and enabled, and there
+        is no option of the removed matplotlib toolbar
+    Step 2: Select other cursor settings, call SettingsDialog.save_settings()
+        and check that they are saved
     """
     settings = SettingsDialog(setup_settings_data)
     # pylint: disable=protected-access
-    settings.use_mpl_toolbar_changed(2)
-    assert not settings._ui.cursorStyleSelectorBox.isEnabled()
-    assert not settings._ui.cursorWidthSelectorBox.isEnabled()
-    assert not settings._ui.cursorColorSelectorBox.isEnabled()
-    settings.use_mpl_toolbar_changed(0)
-    assert settings._ui.cursorStyleSelectorBox.isEnabled()
-    assert settings._ui.cursorWidthSelectorBox.isEnabled()
-    assert settings._ui.cursorColorSelectorBox.isEnabled()
+    boxes = (settings._ui.cursorStyleSelectorBox,
+             settings._ui.cursorWidthSelectorBox,
+             settings._ui.cursorColorSelectorBox)
+    assert [box.currentText() for box in boxes] == \
+           ["dashed", "0.75", "magenta"]
+    assert all(box.isEnabled() for box in boxes)
+    assert not hasattr(settings._ui, "enableMplToolbarBox")
+    assert not hasattr(settings.get_settings().appearance, "use_mpl_toolbar")
+
+    for box, text in zip(boxes, ("dotted", "0.25", "blue")):
+        box.setCurrentText(text)
+    settings.save_settings()
+    cursor = settings.get_settings().appearance.cursor
+    assert (cursor.style, cursor.width, cursor.color) == ("dotted", 0.25,
+                                                          "blue")
 
 # pylint: disable-next=unused-argument
 def test_settings_dialog_scale_funcs(setup_settings_data, qtbot):

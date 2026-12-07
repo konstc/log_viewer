@@ -299,13 +299,6 @@
            </item>
           </layout>
          </item>
-         <item>
-          <widget class="QCheckBox" name="enableMplToolbarBox">
-           <property name="text">
-            <string>Use generic toolbar (deprecated)</string>
-           </property>
-          </widget>
-         </item>
         </layout>
        </widget>
       </widget>

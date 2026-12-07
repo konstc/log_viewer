@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from enum import Enum
 import os
+from typing import Callable
 
 import numpy as np
-import pandas as pd
 
 from PyQt6.QtWidgets import QFileDialog, QMessageBox, QToolBar
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
@@ -41,6 +41,11 @@ class PlotterToolbar(QToolBar):
     """
 
     tooldata_updated = pyqtSignal()
+    # Position of the cursor while it is dragged and after it is placed, NaN
+    # if there is no cursor
+    cursor_moved = pyqtSignal(float)
+    # The signal panel is shown (True) or hidden (False) by the user
+    panel_toggled = pyqtSignal(bool)
 
     toolitems = (
         ("Home", "Reset original view", "_home"),
@@ -61,17 +66,30 @@ class PlotterToolbar(QToolBar):
         ("Move Back", "Move cursor back for one plot point",
          "_cursor_move_back"),
         (None, None, None),
-        ("Save", "Save the plot into file", "_save_figure")
+        ("Save", "Save the plot into file", "_save_figure"),
+        (None, None, None),
+        ("Signals", "Show or hide the panel with signals, cursor readings "
+         "and statistics", "_panel")
     )
 
     # pylint: disable-next=too-many-arguments
     def __init__(self,
                  canvas: FigureCanvasQTAgg,
-                 plot_points: pd.DataFrame,
+                 snap_points: np.ndarray,
+                 *,
                  cursor_style: str = "dashed",
                  cursor_width: float = 0.5,
                  cursor_color: str = "red",
+                 panel_visible: bool = True,
+                 save_figure: Callable[[str], None] | None = None,
                  parent = None):
+        """
+        :param snap_points: Sorted positions on the X axis the cursor snaps
+            to, e.g. the samples of the selected signal
+        :param panel_visible: Initial state of the "Signals" button
+        :param save_figure: Saves the figure into the file chosen by the
+            "Save" button, savefig() of the figure if None
+        """
 
         super().__init__(parent)
 
@@ -86,7 +104,7 @@ class PlotterToolbar(QToolBar):
             else:
                 act = self.addAction(text, getattr(self, callback))
                 self._actions[callback] = act
-                if callback in ["_zoom_rect", "_cursor"]:
+                if callback in ["_zoom_rect", "_cursor", "_panel"]:
                     act.setCheckable(True)
                 if tooltip:
                     act.setToolTip(tooltip)
@@ -97,15 +115,17 @@ class PlotterToolbar(QToolBar):
         self._nav_stack = Stack()
         self._zoom_rect_tool = None
         self._cursor_tool = None
-        self._plot_points = plot_points
+        self._snap_points = snap_points
         self._subplot_dialog = None
         self._cursor_style = cursor_style
         self._cursor_width = cursor_width
         self._cursor_color = cursor_color
+        self._save = save_figure or canvas.figure.savefig
         self._tooldata = PlotterTooldata()
 
         self._mode = _PlotterToolbarMode.NONE
 
+        self._actions["_panel"].setChecked(panel_visible)
         self._update_history_buttons()
         self._update_cursor_buttons(False)
         self._update_view_lims()
@@ -116,6 +136,14 @@ class PlotterToolbar(QToolBar):
         Returns current toolbar data
         """
         return self._tooldata
+
+    def set_snap_points(self, points: np.ndarray) -> None:
+        """
+        Sets the sorted positions on the X axis the cursor snaps to
+        """
+        self._snap_points = points
+        if self._cursor_tool:
+            self._cursor_tool.set_snap_points(points)
 
     # pylint: disable-next=unused-argument
     def _home(self, *args):
@@ -178,7 +206,7 @@ class PlotterToolbar(QToolBar):
                 self._zoom_rect_tool = None
             self._cursor_tool = PlotterToolbarCursor(self._canvas,
                                                      self._nav_stack,
-                                                     self._plot_points,
+                                                     self._snap_points,
                                                      linestyle=self._cursor_style,
                                                      lw=self._cursor_width,
                                                      color=self._cursor_color)
@@ -238,6 +266,10 @@ class PlotterToolbar(QToolBar):
             self._cursor_tool.move_back()
 
     # pylint: disable-next=unused-argument
+    def _panel(self, *args):
+        self.panel_toggled.emit(self._actions["_panel"].isChecked())
+
+    # pylint: disable-next=unused-argument
     def _save_figure(self, *args):
         filetypes = self._canvas.get_supported_filetypes_grouped()
         sorted_filetypes = sorted(filetypes.items())
@@ -263,7 +295,7 @@ class PlotterToolbar(QToolBar):
             if startpath != "":
                 mpl.rcParams['savefig.directory'] = os.path.dirname(fname)
             try:
-                self._canvas.figure.savefig(fname)
+                self._save(fname)
             # pylint: disable-next=broad-exception-caught
             except Exception as exc:
                 QMessageBox.critical(
@@ -330,6 +362,7 @@ class PlotterToolbar(QToolBar):
         """
         """
         self._tooldata.cursor_pos = pos
+        self.cursor_moved.emit(pos)
         self.tooldata_updated.emit()
 
     @pyqtSlot()

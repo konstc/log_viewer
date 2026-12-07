@@ -6,7 +6,7 @@ from pathlib import Path
 
 from matplotlib import style as mpl_style
 from PyQt6.QtGui import QDoubleValidator, QRegularExpressionValidator
-from PyQt6.QtCore import Qt, QRegularExpression, pyqtSlot
+from PyQt6.QtCore import QRegularExpression, pyqtSlot
 from PyQt6.QtWidgets import QDialog, QFileDialog, QLineEdit, QTableWidgetItem
 
 from generated_ui import Ui_SettingsDialog
@@ -26,7 +26,6 @@ class AppearanceSettings:
     linestyle: str = "solid"
     linewidth: float = 1.0
     marker: bool = False
-    use_mpl_toolbar: bool = False
     drawstyle: str = "auto"
 
 @dataclass
@@ -115,26 +114,13 @@ class SettingsDialog(QDialog):
         self._ui.cursorStyleSelectorBox.setCurrentText(
             self._settings.appearance.cursor.style
         )
-        self._ui.cursorStyleSelectorBox.setDisabled(
-            self._settings.appearance.use_mpl_toolbar
-        )
 
         self._ui.cursorWidthSelectorBox.setCurrentText(
             str(self._settings.appearance.cursor.width)
         )
-        self._ui.cursorWidthSelectorBox.setDisabled(
-            self._settings.appearance.use_mpl_toolbar
-        )
 
         self._ui.cursorColorSelectorBox.setCurrentText(
             self._settings.appearance.cursor.color
-        )
-        self._ui.cursorColorSelectorBox.setDisabled(
-            self._settings.appearance.use_mpl_toolbar
-        )
-
-        self._ui.enableMplToolbarBox.setChecked(
-            self._settings.appearance.use_mpl_toolbar
         )
 
         # Simple CSV reader tab ---------------------------
@@ -195,9 +181,6 @@ class SettingsDialog(QDialog):
         self._ui.addDatabaseButton.clicked.connect(self.add_db)
         self._ui.clearDatabaseButton.clicked.connect(self.clear_db)
         self._ui.buttonBox.accepted.connect(self.save_settings)
-        self._ui.enableMplToolbarBox.stateChanged.connect(
-            self.use_mpl_toolbar_changed
-        )
 
     @pyqtSlot(int)
     def mode_changed(self, mode_index: int) -> None:
@@ -213,16 +196,6 @@ class SettingsDialog(QDialog):
         else:
             self._ui.tabWidget.setTabEnabled(1, False)
             self._ui.tabWidget.setTabEnabled(2, False)
-
-    @pyqtSlot(int)
-    def use_mpl_toolbar_changed(self, state: int) -> None:
-        """
-        Enables/disables widgets due 'Use matplotlib toolbar' checkbox changing
-        """
-        checked = state == Qt.CheckState.Checked.value
-        self._ui.cursorStyleSelectorBox.setDisabled(checked)
-        self._ui.cursorWidthSelectorBox.setDisabled(checked)
-        self._ui.cursorColorSelectorBox.setDisabled(checked)
 
     @pyqtSlot()
     def add_scale(self) -> None:
@@ -314,8 +287,6 @@ class SettingsDialog(QDialog):
                                           self._ui.enableMarkersBox.isChecked()
         self._settings.appearance.drawstyle = \
                                     self._ui.drawStyleSelectorBox.currentText()
-        self._settings.appearance.use_mpl_toolbar = \
-                                       self._ui.enableMplToolbarBox.isChecked()
         self._settings.appearance.cursor.style = \
                                   self._ui.cursorStyleSelectorBox.currentText()
         self._settings.appearance.cursor.width = float(

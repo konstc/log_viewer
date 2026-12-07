@@ -97,7 +97,6 @@ def setup_settings_data():
             "default",
             "solid",
             1.0,
-            False,
             False
         ),
         SimpleCsvSettings(

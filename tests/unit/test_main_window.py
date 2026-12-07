@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from PyQt6.QtCore import Qt, QMimeData, QPoint, QPointF, QUrl
 from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, \
@@ -10,13 +11,13 @@ from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, \
 from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, \
                             QFileDialog, QListWidget, QMessageBox
 
-from plotter import PlotterPlotError, SignalInfo
+from plotter import PlotterPlotError, PlotWindow, SignalInfo
 
 # modules under test
-from main_window import MainWindow, PlotItemList, TOOLTIP_CHOICES, \
-                        path_from_mime, signal_tooltip
+from main_window import MainWindow, PlotItemList, path_from_mime
 from toolbar import PlotMode
-from utils import get_user_settings_path
+from utils import get_default_settings_path, get_user_settings_path, \
+                  save_settings
 
 SIGNALS = ["CAN0.SA0.PDU2.GE0.EEC1.EngineSpeed",
            "CAN0.SA0.PDU2.GE0.EEC1.EngineTorque",
@@ -276,48 +277,6 @@ def test_plot_item_list_filter_add_items(qtbot):
 
     pil.set_filter("")
     assert shown_items(pil) == SIGNALS + added
-
-def test_signal_tooltip():
-    """
-    Unit-test for signal_tooltip() function
-
-    Step 0: Check that there is no tooltip without metadata
-    Step 1: Check that the tooltip contains the escaped name, unit, comment
-        with line breaks and the value table sorted by values
-    Step 2: Check that a tooltip with a unit only has no value table
-    Step 3: Check that a long value table is cut to TOOLTIP_CHOICES rows
-        followed by the number of the rest
-    """
-    assert signal_tooltip("sig", SignalInfo()) == ""
-
-    tooltip = signal_tooltip("A<B>.sig", SignalInfo(
-        unit="km/h", comment="Speed\nof <vehicle>",
-        choices={1: "On", 0: "Off & idle"}
-    ))
-    assert Qt.mightBeRichText(tooltip)
-    assert tooltip.startswith("<b>A&lt;B&gt;.sig</b>")
-    assert "Unit: km/h" in tooltip
-    assert "Speed<br>of &lt;vehicle&gt;" in tooltip
-    assert tooltip.count("<tr>") == 2
-    assert tooltip.index("Off &amp; idle") < tooltip.index("On")
-    assert "more" not in tooltip
-
-    tooltip = signal_tooltip("sig", SignalInfo(unit="V"))
-    assert "Unit: V" in tooltip
-    assert "<table" not in tooltip
-
-    choices = {val: f"Value{val}" for val in range(TOOLTIP_CHOICES)}
-    tooltip = signal_tooltip("sig", SignalInfo(choices=choices))
-    assert tooltip.count("<tr>") == TOOLTIP_CHOICES
-    assert "more" not in tooltip
-
-    choices = {val: f"Value{val}" for val in range(TOOLTIP_CHOICES + 4)}
-    tooltip = signal_tooltip("sig", SignalInfo(choices=choices))
-    assert tooltip.count("<tr>") == TOOLTIP_CHOICES
-    assert f"Value{TOOLTIP_CHOICES - 1}<" in tooltip
-    assert f"Value{TOOLTIP_CHOICES}<" not in tooltip
-    assert tooltip.endswith("… 4 more")
-    assert "Unit:" not in tooltip
 
 # pylint: disable-next=unused-argument
 def test_plot_item_list_tooltips(qtbot):
@@ -936,3 +895,98 @@ def test_main_window_drawstyle(opened_window, monkeypatch):
     opened_window._plot_items.select_all()
     opened_window.plot()
     assert [call["drawstyle"] for call in plot_calls] == ["steps"]
+
+def test_main_window_panel_settings(opened_window, qtbot):
+    """
+    Unit-test for saving the settings of the panel of plot windows
+
+    Step 0: Plot all signals and check that the panel settings are passed to
+        the plotter
+    Step 1: Hide the panel by the "Signals" button of the plot window and check
+        that it is saved for the user
+    Step 2: Hide RMS by the context menu of the statistics and check that the
+        metrics are saved for the user
+    Step 3: Plot again and check that the saved settings are passed
+    """
+    # pylint: disable=protected-access
+    plot_calls = []
+    def plot(*_args, **kwargs):
+        plot_calls.append(kwargs)
+        pwin = PlotWindow([[pd.DataFrame({"timestamp": [0, 1],
+                                          "sig": [0.0, 1.0]})]],
+                          f"Plot {len(plot_calls)}",
+                          panel_visible=kwargs["panel_visible"],
+                          metrics=kwargs["metrics"])
+        qtbot.addWidget(pwin)
+        return pwin
+    opened_window._plotter.plot = plot
+    opened_window._plot_items.select_all()
+    opened_window.plot()
+    assert [(call["panel_visible"], call["metrics"]) for call in plot_calls] \
+           == [(True, ["min", "max", "rms"])]
+    assert not get_user_settings_path().exists()
+
+    pwin = opened_window._plot_windows["Plot 1"]
+    pwin.toolbar._actions["_panel"].trigger()
+    assert pwin.panel.isHidden()
+    assert opened_window._settings["plot"]["panel"] == {
+        "visible": False, "metrics": ["min", "max", "rms"]
+    }
+    saved = json.loads(get_user_settings_path().read_text(encoding="utf-8"))
+    assert saved["plot"]["panel"] == {"visible": False,
+                                      "metrics": ["min", "max", "rms"]}
+
+    pwin.panel.metric_actions["rms"].trigger()
+    saved = json.loads(get_user_settings_path().read_text(encoding="utf-8"))
+    assert saved["plot"]["panel"] == {"visible": False,
+                                      "metrics": ["min", "max"]}
+
+    opened_window.plot()
+    assert (plot_calls[-1]["panel_visible"], plot_calls[-1]["metrics"]) == \
+           (False, ["min", "max"])
+    assert opened_window._plot_windows["Plot 2"].panel.isHidden()
+
+def test_main_window_settings_without_panel(qtbot):
+    """
+    Unit-test for the user settings saved by a version without the panel and
+    with the removed matplotlib toolbar option
+
+    Step 0: Save the shipped default settings without "plot"."panel", with
+        "plot"."use_mpl_toolbar" and a changed line width as the user
+        settings
+    Step 1: Instantiate a MainWindow and check that the panel gets the
+        default settings, while the line width of the user is kept
+    Step 2: Plot and check that the removed option is not passed to the
+        plotter
+    """
+    with open(get_default_settings_path(), "r",
+              encoding="utf-8") as settings_file:
+        old_settings = json.load(settings_file)
+    del old_settings["plot"]["panel"]
+    old_settings["plot"]["use_mpl_toolbar"] = True
+    old_settings["plot"]["linewidth"] = 2.0
+    save_settings(old_settings)
+
+    window = MainWindow()
+    qtbot.addWidget(window)
+    # pylint: disable=protected-access
+    assert window._settings["plot"]["panel"] == {
+        "visible": True, "metrics": ["min", "max", "rms"]
+    }
+    assert window._settings["plot"]["linewidth"] == 2.0
+
+    plot_calls = []
+    def plot(*args, **kwargs):
+        plot_calls.append((args, kwargs))
+        raise PlotterPlotError
+    plotter = fake_plotter(SIGNALS)
+    plotter.plot = plot
+    window._ready = True
+    window._plotter = plotter
+    window.file_refresh()
+    window._plot_items.select_all()
+    window.plot()
+    args, kwargs = plot_calls[0]
+    assert len(args) == 2
+    assert "use_mpl_toolbar" not in kwargs
+    assert kwargs["linewidth"] == 2.0

@@ -7,7 +7,6 @@
 import logging
 import os
 from functools import lru_cache
-from html import escape
 from math import ceil
 from typing import TYPE_CHECKING
 
@@ -23,11 +22,12 @@ from PyQt6.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, \
 from generated_ui import Ui_MainWindow
 from settings_schema import APP_SETTINGS_SCHEMA
 from signal_filter import compile_filter
+from signal_text import signal_tooltip
 from toolbar import PlotMode
 from utils import get_icons_path, load_settings, save_settings
 
 if TYPE_CHECKING:
-    from plotter import BasePlotter, SignalInfo
+    from plotter import BasePlotter
 
 # Extensions of the files opened in each application mode, in lower case. A
 # file whose extension belongs only to another mode is opened after switching
@@ -50,9 +50,6 @@ _FILE_TYPE_NAMES = {
     "simple_csv": "CSV",
     "j1939_dump": "J1939-CAN dump file",
 }
-
-# Maximum number of rows of a value table shown in the tooltip of a plot item
-TOOLTIP_CHOICES = 16
 
 def _file_extension(path: str) -> str:
     """
@@ -96,31 +93,6 @@ def _accept_file_drag(event: QDropEvent) -> str | None:
     event.setDropAction(Qt.DropAction.CopyAction)
     event.accept()
     return path
-
-def signal_tooltip(name: str, info: "SignalInfo") -> str:
-    """
-    Gets the rich text tooltip of the plot item 'name' with its metadata
-    'info': unit, comment and up to TOOLTIP_CHOICES rows of the value table.
-    Empty if there is no metadata
-    """
-    if not (info.unit or info.comment or info.choices):
-        return ""
-    text = f"<b>{escape(name)}</b>"
-    if info.unit:
-        text += f"<br>Unit: {escape(info.unit)}"
-    if info.comment:
-        comment = escape(info.comment).replace("\n", "<br>")
-        text += f"<p>{comment}</p>"
-    if info.choices:
-        values = sorted(info.choices)
-        text += "<table cellspacing=\"0\" cellpadding=\"1\">" + "".join(
-            f"<tr><td align=\"right\">{value}&nbsp;</td>"
-            f"<td>{escape(info.choices[value])}</td></tr>"
-            for value in values[:TOOLTIP_CHOICES]
-        ) + "</table>"
-        if len(values) > TOOLTIP_CHOICES:
-            text += f"… {len(values) - TOOLTIP_CHOICES} more"
-    return text
 
 def _plot_item_tooltips(plotter: "BasePlotter",
                         items: list[str]) -> dict[str, str]:
@@ -750,7 +722,6 @@ class MainWindow(QMainWindow):
                     self._settings["plot"]["linestyle"],
                     self._settings["plot"]["linewidth"],
                     self._settings["plot"]["marker"],
-                    self._settings["plot"]["use_mpl_toolbar"],
                     self._settings["plot"]["drawstyle"]
                 ),
                 SimpleCsvSettings(
@@ -774,8 +745,6 @@ class MainWindow(QMainWindow):
             self._settings["plot"]["linewidth"] = ret.appearance.linewidth
             self._settings["plot"]["marker"] = ret.appearance.marker
             self._settings["plot"]["drawstyle"] = ret.appearance.drawstyle
-            self._settings["plot"]["use_mpl_toolbar"] = \
-                                                 ret.appearance.use_mpl_toolbar
             self._settings["plot"]["cursor"]["style"] = \
                                                     ret.appearance.cursor.style
             self._settings["plot"]["cursor"]["width"] = \
@@ -810,15 +779,16 @@ class MainWindow(QMainWindow):
                 pwin = self._plotter.plot(
                     vars_set,
                     spectrum,
-                    self._settings["plot"]["style"],
-                    self._settings["plot"]["linestyle"],
-                    self._settings["plot"]["linewidth"],
-                    marker,
-                    self._settings["plot"]["use_mpl_toolbar"],
-                    self._settings["plot"]["cursor"]["style"],
-                    self._settings["plot"]["cursor"]["width"],
-                    self._settings["plot"]["cursor"]["color"],
-                    drawstyle=self._settings["plot"]["drawstyle"]
+                    plotstyle=self._settings["plot"]["style"],
+                    linestyle=self._settings["plot"]["linestyle"],
+                    linewidth=self._settings["plot"]["linewidth"],
+                    marker=marker,
+                    cursor_style=self._settings["plot"]["cursor"]["style"],
+                    cursor_width=self._settings["plot"]["cursor"]["width"],
+                    cursor_color=self._settings["plot"]["cursor"]["color"],
+                    drawstyle=self._settings["plot"]["drawstyle"],
+                    panel_visible=self._settings["plot"]["panel"]["visible"],
+                    metrics=self._settings["plot"]["panel"]["metrics"]
                 )
                 title = pwin.windowTitle()
 
@@ -829,6 +799,7 @@ class MainWindow(QMainWindow):
                 self._plot_windows[title].closed.connect(
                     self.del_plot_window
                 )
+                pwin.panel_settings_changed.connect(self.save_panel_settings)
 
                 # Add action to Window menu
                 if not title in self._plot_windows_actions:
@@ -843,6 +814,20 @@ class MainWindow(QMainWindow):
                 self._ui.actionCloseAll.setEnabled(True)
             except PlotterPlotError:
                 pass
+
+    @pyqtSlot(dict)
+    def save_panel_settings(self, panel: dict) -> None:
+        """
+        Saves the settings of the panel changed in a plot window: they are
+        used by the plot windows opened later
+
+        Slot for processing "panel_settings_changed" signal from plot windows
+        """
+        self._settings["plot"]["panel"] = {
+            "visible": bool(panel["visible"]),
+            "metrics": list(panel["metrics"]),
+        }
+        self.__save_settings()
 
     @pyqtSlot(str)
     def del_plot_window(self, title: str) -> None:
