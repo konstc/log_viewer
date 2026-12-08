@@ -4,8 +4,9 @@ import numpy as np
 import pytest
 
 # modules under test
-from plotter import SignalInfo, format_number, format_time, format_value, \
-                    short_names
+from plotter import SignalInfo, format_frequency, format_number, \
+                    format_signed, format_signed_time, format_time, \
+                    format_value, short_names
 
 CHOICES = {0: "Off", 1: "On", 3: "Error"}
 
@@ -102,6 +103,66 @@ def test_format_time(value, unit, expected):
     decimals, other units are formatted by format_number() without a unit
     """
     assert format_time(value, unit) == expected
+
+@pytest.mark.parametrize("value, expected", [
+    (2.5,      "+2.5"),
+    (-2.5,     "-2.5"),
+    (0.0,      "0"),
+    (-0.0,     "0"),
+    (1e-12,    "+1e-12"),
+    (123456.7, "+123457"),
+    (np.inf,   "+inf"),
+    (np.nan,   "N/A"),
+])
+def test_format_signed(value, expected):
+    """
+    Unit-test for format_signed() function
+
+    Check that differences are formatted by format_number() with "+" for
+    positive values only
+    """
+    assert format_signed(value) == expected
+
+@pytest.mark.parametrize("value, unit, expected", [
+    (0.0125,  "s",  "+12.500 ms"),
+    (-0.0125, "s",  "-12.500 ms"),
+    (2.0,     "s",  "+2.000000 s"),
+    (0.0,     "s",  "0.000000 s"),
+    (1e-13,   "s",  "0.000 µs"),
+    (np.nan,  "s",  "N/A"),
+    (0.125,   None, "+0.125"),
+    (-3.0,    None, "-3"),
+])
+def test_format_signed_time(value, unit, expected):
+    """
+    Unit-test for format_signed_time() function
+
+    Check that differences of positions are formatted by format_time() with
+    "+" for positive values which are not shown as zero
+    """
+    assert format_signed_time(value, unit) == expected
+
+@pytest.mark.parametrize("value, expected", [
+    (0.5,         "0.5 Hz"),
+    (80.0,        "80 Hz"),
+    (999.0,       "999 Hz"),
+    (999.9999999, "1 kHz"),
+    (1000.0,      "1 kHz"),
+    (1500.0,      "1.5 kHz"),
+    (999999.9999, "1 MHz"),
+    (2.5e6,       "2.5 MHz"),
+    (5e9,         "5000 MHz"),
+    (np.inf,      "inf"),
+    (np.nan,      "N/A"),
+])
+def test_format_frequency(value, expected):
+    """
+    Unit-test for format_frequency() function
+
+    Check that frequencies get the prefix fitting the value (also after
+    rounding): Hz, kHz or MHz
+    """
+    assert format_frequency(value) == expected
 
 def test_short_names_j1939():
     """

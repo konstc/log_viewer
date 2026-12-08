@@ -5,20 +5,26 @@ import os
 import pytest
 import pandas as pd
 
+from PyQt6.QtCore import QSize
+
 from plotter import PlotWindow
+
+WINDOW_SIZE = QSize(800, 600)
 
 @pytest.fixture
 def make_plot_window(qtbot):
     """
     Factory of plot windows: make_plot_window(plot_set, **kwargs) creates a
-    PlotWindow with "Test PlotWindow" title. The windows are closed after the
-    test
+    PlotWindow with "Test PlotWindow" title of WINDOW_SIZE on any screen. The
+    windows are closed after the test
     """
     windows = []
 
     def make(plot_set, **kwargs) -> PlotWindow:
         pwin = PlotWindow(plot_set, "Test PlotWindow", **kwargs)
         windows.append(pwin)
+        pwin.resize(WINDOW_SIZE)
+        qtbot.waitUntil(lambda: pwin.size() == WINDOW_SIZE)
         return pwin
 
     yield make

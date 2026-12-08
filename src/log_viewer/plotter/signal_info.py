@@ -17,6 +17,9 @@ _FIXED_EXPONENTS = range(-4, 9)
 # resolution of 1 µs (1 ns for µs)
 _TIME_PREFIXES = (("s", 1.0, 6), ("ms", 1e-3, 3), ("µs", 1e-6, 3))
 
+# Prefixes of hertz: name and scale
+_FREQUENCY_PREFIXES = (("Hz", 1.0), ("kHz", 1e3), ("MHz", 1e6))
+
 @dataclass(frozen=True)
 class SignalInfo:
     """
@@ -95,6 +98,50 @@ def format_time(value: float, unit: str | None) -> str:
         idx -= 1
     if float(text) == 0:
         text = text.lstrip("-")
+    return f"{text} {name}"
+
+def _with_sign(text: str, value: float) -> str:
+    """
+    Adds "+" to the 'text' of a positive 'value' unless it is shown as zero
+    after rounding. The text of a negative value already has "-"
+    """
+    if value > 0 and float(text.split(" ", 1)[0]) != 0:
+        return "+" + text
+    return text
+
+def format_signed(value: float) -> str:
+    """
+    Formats the difference 'value' by format_number() with "+" for a
+    positive value, e.g. "+2.5" or "-2.5"
+    """
+    return _with_sign(format_number(value), value)
+
+def format_signed_time(value: float, unit: str | None) -> str:
+    """
+    Formats the difference 'value' of positions on the X axis measured in
+    'unit' by format_time() with "+" for a positive value, e.g. "+12.500 ms"
+    """
+    return _with_sign(format_time(value, unit), value)
+
+def format_frequency(value: float) -> str:
+    """
+    Formats the frequency 'value' in Hz by format_number() with the prefix
+    fitting the value: Hz, kHz or MHz (also after rounding), e.g. "1.5 kHz"
+    """
+    value = float(value)
+    if not math.isfinite(value):
+        return format_number(value)
+    idx = 0
+    while idx + 1 < len(_FREQUENCY_PREFIXES) and \
+          abs(value) >= _FREQUENCY_PREFIXES[idx + 1][1]:
+        idx += 1
+    while True:
+        name, scale = _FREQUENCY_PREFIXES[idx]
+        text = format_number(value / scale)
+        # Rounding may reach the next prefix, e.g. 999.9999 Hz is 1 kHz
+        if idx + 1 == len(_FREQUENCY_PREFIXES) or abs(float(text)) < 1000:
+            break
+        idx += 1
     return f"{text} {name}"
 
 def format_value(value: float, info: SignalInfo) -> str:

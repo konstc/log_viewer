@@ -6,29 +6,27 @@ import math
 
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.colors import to_rgba
 from matplotlib.lines import Line2D
-from PyQt6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPointF, \
-                         QSize, Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QAction, QColor, QFontDatabase, QIcon, QImage, \
-                        QPainter, QPalette, QPen, QPixmap
+from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QAction, QFont, QFontDatabase, QGuiApplication, QIcon
 from PyQt6.QtWidgets import QAbstractItemView, QFrame, QGridLayout, \
-                            QHBoxLayout, QHeaderView, QLabel, QSizePolicy, \
-                            QSplitter, QTableWidget, QTableWidgetItem, \
-                            QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+                            QHeaderView, QLabel, QSizePolicy, QSplitter, \
+                            QTableWidget, QTableWidgetItem, QTreeWidget, \
+                            QTreeWidgetItem, QVBoxLayout, QWidget
 
 from signal_text import signal_tooltip
 
-from .signal_info import SignalInfo, format_number, format_time, \
+from .panel_widgets import SAMPLE_SIZE, SECONDARY, CursorRow, SectionHeader, \
+                           SignalTree, line_pixmap, secondary_label, set_bold
+from .signal_info import SignalInfo, format_frequency, format_number, \
+                         format_signed, format_signed_time, format_time, \
                          format_value, short_names
-from .signal_stats import DEFAULT_METRICS, METRICS, Metric, known_metrics, \
-                          range_stats, value_at
+from .signal_stats import DEFAULT_METRICS, METRIC_GROUPS, METRICS, Metric, \
+                          MetricKind, known_metrics, range_stats, value_at
+from .toolbar.cursor import C1, C2, second_cursor_style
 
 # Default width of the panel
-PANEL_WIDTH = 300
-
-# Size of the samples of plot lines
-SAMPLE_SIZE = QSize(20, 10)
+PANEL_WIDTH = 360
 
 # Text shown instead of a value which does not exist (e.g. without a cursor)
 NO_VALUE = "—"
@@ -40,20 +38,12 @@ CURSOR_ROWS = (("c1", "C1"), ("c2", "C2"), ("delta", "Δ"), ("rate", "Rate"))
 # axis, the range between the cursors
 STATS_COLUMNS = ("All", "View", "C1–C2")
 STATS_ALL, STATS_VIEW, STATS_CURSORS = range(len(STATS_COLUMNS))
+STATS_TOOLTIPS = ("The whole signal", "The visible range of the X axis",
+                  "The range between the cursors")
 
-# Palette role of the secondary texts
-SECONDARY = QPalette.ColorRole.PlaceholderText
-
-_PEN_STYLES = {
-    "-": Qt.PenStyle.SolidLine,
-    "solid": Qt.PenStyle.SolidLine,
-    "--": Qt.PenStyle.DashLine,
-    "dashed": Qt.PenStyle.DashLine,
-    "-.": Qt.PenStyle.DashDotLine,
-    "dashdot": Qt.PenStyle.DashDotLine,
-    ":": Qt.PenStyle.DotLine,
-    "dotted": Qt.PenStyle.DotLine,
-}
+# The statistics between the cursors are updated this long after the last
+# move of a dragged cursor and at once when it is released
+CURSOR_STATS_MS = 100
 
 @dataclass(eq=False)
 class PanelSignal:
@@ -87,13 +77,14 @@ class PanelOptions:
     Display options of the signal panel
 
     :param hold: Values between samples are held ("steps" drawstyle),
-        otherwise linearly interpolated
+        otherwise linearly interpolated. Spectra are always interpolated
     :param time_unit: Unit of the X axis ("s" or None if it is unknown)
     :param spectrum: Signals are spectra: the X axis is a frequency
     :param metrics: Ids of the shown metrics of the statistics
-    :param cursor_color: Matplotlib color of the cursor line
-    :param cursor_style: Matplotlib linestyle of the cursor line
-    :param cursor_width: Width of the cursor line
+    :param cursor_color: Matplotlib color of the cursor lines
+    :param cursor_style: Matplotlib linestyle of the C1 line, the C2 line
+        has second_cursor_style() of it
+    :param cursor_width: Width of the cursor lines
     """
     hold: bool = False
     time_unit: str | None = None
@@ -103,225 +94,52 @@ class PanelOptions:
     cursor_style: str = "dashed"
     cursor_width: float = 0.5
 
-def line_pixmap(color, linestyle, width: float, ratio: float = 1.0) -> QPixmap:
+def _with_unit(text: str, value: float, unit: str | None) -> str:
     """
-    Draws a sample of a plot line with matplotlib 'color', 'linestyle' and
-    'width' on a transparent pixmap of SAMPLE_SIZE for the device pixel
-    'ratio'
+    Adds the 'unit' to the 'text' of a 'value' which is not NaN
     """
-    image = QImage(round(SAMPLE_SIZE.width() * ratio),
-                   round(SAMPLE_SIZE.height() * ratio),
-                   QImage.Format.Format_ARGB32_Premultiplied)
-    image.setDevicePixelRatio(ratio)
-    image.fill(Qt.GlobalColor.transparent)
-
-    pen = QPen(QColor.fromRgbF(*to_rgba(color)))
-    pen.setStyle(_PEN_STYLES.get(linestyle, Qt.PenStyle.SolidLine))
-    pen.setWidthF(min(max(width * 1.5, 1.5), 3.0))
-    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(pen)
-    middle = SAMPLE_SIZE.height() / 2
-    painter.drawLine(QPointF(0, middle), QPointF(SAMPLE_SIZE.width(), middle))
-    painter.end()
-    # The pixmap may get the format of the screen: the ratio is set after it
-    pixmap = QPixmap.fromImage(image)
-    pixmap.setDevicePixelRatio(ratio)
-    return pixmap
+    if unit and not math.isnan(value):
+        return f"{text} {unit}"
+    return text
 
 def _value_text(value: float, info: SignalInfo) -> str:
     """
     Gets the text of the signal 'value' with the unit of the signal
     """
-    text = format_value(value, info)
-    if info.unit and not math.isnan(value):
-        text += " " + info.unit
-    return text
+    return _with_unit(format_value(value, info), value, info.unit)
 
-def _metric_text(metric: Metric, value: float, info: SignalInfo) -> str:
+def metric_text(metric: Metric,
+                value: float,
+                info: SignalInfo,
+                x_unit: str | None) -> str:
     """
     Gets the text of the 'value' of 'metric' of a signal with metadata 'info'
+    by the kind of the metric. 'x_unit' is the unit of the X axis ("s" or
+    None if it is unknown)
     """
-    if metric.sample:
+    kind = metric.kind
+    if kind == MetricKind.VALUE:
         return format_value(value, info)
-    return format_number(value)
+    if math.isnan(value):
+        return format_number(value)
+    if kind == MetricKind.X:
+        return format_time(value, x_unit)
+    if kind == MetricKind.COUNT:
+        return str(int(value))
+    unit = None
+    if kind == MetricKind.PERCENT:
+        unit = "%"
+    elif kind == MetricKind.INTEGRAL and x_unit == "s" and info.unit:
+        unit = f"{info.unit}·s"
+    return _with_unit(format_number(value), value, unit)
 
-def _secondary_label(text: str = "") -> QLabel:
-    """
-    Gets a label with 'text' of the secondary color of the palette
-    """
-    label = QLabel(text)
-    label.setForegroundRole(SECONDARY)
-    return label
-
-def _selectable(index: QModelIndex) -> bool:
-    """
-    Checks that the item 'index' can be selected
-    """
-    return bool(index.flags() & Qt.ItemFlag.ItemIsSelectable)
-
-class ElidedLabel(QLabel):
-    """
-    Label showing its text elided in the middle if it does not fit
-    """
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._text = ""
-
-    def full_text(self) -> str:
-        """
-        Gets the text which is not elided
-        """
-        return self._text
-
-    def set_full_text(self, text: str) -> None:
-        """
-        Sets the text shown elided if it does not fit
-        """
-        self._text = text
-        self.updateGeometry()
-        self.__elide()
-
-    def __elide(self) -> None:
-        super().setText(self.fontMetrics().elidedText(
-            self._text, Qt.TextElideMode.ElideMiddle,
-            self.contentsRect().width()
-        ))
-
-    def sizeHint(self) -> QSize: # pylint: disable=invalid-name
-        """
-        Overrided sizeHint() from QLabel: the size of the full text
-        """
-        margins = self.contentsMargins()
-        return QSize(self.fontMetrics().horizontalAdvance(self._text) +
-                     margins.left() + margins.right() + 1,
-                     super().sizeHint().height())
-
-    def minimumSizeHint(self) -> QSize: # pylint: disable=invalid-name
-        """
-        Overrided minimumSizeHint() from QLabel: the text can be elided
-        """
-        return QSize(self.fontMetrics().horizontalAdvance("…"),
-                     super().minimumSizeHint().height())
-
-    def resizeEvent(self, event) -> None: # pylint: disable=invalid-name
-        """
-        Overrided resizeEvent() from QLabel: elides the text for the new size
-        """
-        super().resizeEvent(event)
-        self.__elide()
-
-class SectionHeader(QWidget):
-    """
-    Header of a section of the panel: the title and the selected signal with
-    its line sample and unit on the right
-    """
-
-    def __init__(self, title: str, parent=None) -> None:
-        super().__init__(parent)
-        self.title = _secondary_label(title)
-        self.sample = QLabel()
-        self.name = ElidedLabel()
-        self.name.setAlignment(Qt.AlignmentFlag.AlignRight |
-                               Qt.AlignmentFlag.AlignVCenter)
-        self.unit = _secondary_label()
-        self.sample.hide()
-        self.unit.hide()
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 0, 6, 0)
-        layout.addWidget(self.title)
-        layout.addStretch(1)
-        layout.addWidget(self.sample)
-        layout.addWidget(self.name)
-        layout.addWidget(self.unit)
-
-    def set_signal(self,
-                   sample: QPixmap | None,
-                   name: str,
-                   tooltip: str = "",
-                   unit: str = "") -> None:
-        """
-        Shows the signal 'name' with its line 'sample' and 'unit' (if any)
-        """
-        self.sample.setPixmap(sample if sample is not None else QPixmap())
-        self.sample.setVisible(sample is not None)
-        self.name.set_full_text(name)
-        self.name.setToolTip(tooltip)
-        self.unit.setText(unit)
-        self.unit.setVisible(bool(unit))
-
-@dataclass
-class CursorRow:
-    """
-    Labels of a row of the cursor readings
-    """
-    sample: QLabel
-    name: QLabel
-    x: QLabel
-    y: QLabel
-
-    def widgets(self) -> tuple[QLabel, QLabel, QLabel, QLabel]:
-        """
-        Gets the labels of the row in the order of the columns
-        """
-        return (self.sample, self.name, self.x, self.y)
-
-    def set_visible(self, visible: bool) -> None:
-        """
-        Shows or hides the row
-        """
-        for widget in self.widgets():
-            widget.setVisible(visible)
-
-class SignalTree(QTreeWidget):
-    """
-    Tree of signals in which exactly one signal is selected. Group items can
-    not be selected and are skipped by the keyboard navigation
-    """
-
-    # pylint: disable-next=invalid-name
-    def moveCursor(self, cursorAction, modifiers) -> QModelIndex:
-        """
-        Overrided moveCursor() from QTreeWidget: groups are always expanded
-        and are skipped
-        """
-        action = QAbstractItemView.CursorAction
-        if cursorAction in (action.MoveLeft, action.MoveRight):
-            return self.currentIndex()
-        index = super().moveCursor(cursorAction, modifiers)
-        steps = (self.indexBelow, self.indexAbove)
-        if cursorAction in (action.MoveUp, action.MovePrevious,
-                            action.MovePageUp):
-            steps = (self.indexAbove, self.indexBelow)
-        for step in steps:
-            found = index
-            while found.isValid() and not _selectable(found):
-                found = step(found)
-            if found.isValid():
-                return found
-        return self.currentIndex()
-
-    # pylint: disable-next=invalid-name
-    def selectionCommand(self, index, _event=None):
-        """
-        Overrided selectionCommand() from QTreeWidget: the selection is never
-        cleared, e.g. by a click on an empty space or by Ctrl+click
-        """
-        if index.isValid() and _selectable(index):
-            return (QItemSelectionModel.SelectionFlag.ClearAndSelect |
-                    QItemSelectionModel.SelectionFlag.Rows)
-        return QItemSelectionModel.SelectionFlag.NoUpdate
-
-# pylint: disable-next=too-many-instance-attributes
+# pylint: disable-next=too-many-instance-attributes,too-many-public-methods
 class SignalPanel(QWidget):
     """
     Panel of the plot window with three sections: the list of signals with
-    their values at the cursor, the cursor readings and the statistics of the
-    selected signal. Only the selected signal is used for the statistics
+    their values at the active cursor, the cursor readings and the statistics
+    of the selected signal. Only the selected signal is used for the
+    statistics and the readings
     """
 
     # Index of the selected signal
@@ -343,9 +161,14 @@ class SignalPanel(QWidget):
         self._options = options or PanelOptions()
         self._x_unit = None if self._options.spectrum else \
                        self._options.time_unit
+        # Spectra are drawn with lines
+        self._hold = self._options.hold and not self._options.spectrum
         self._metrics = known_metrics(self._options.metrics)
         self._selected: int | None = None
-        self._cursor = math.nan
+        # Positions of C1 and C2 (NaN if a cursor is not placed) and the
+        # active cursor
+        self._cursors = (math.nan, math.nan)
+        self._active = C1
         self._view: tuple[float, float] | None = None
         # Statistics of the whole signals by their indices
         self._all_stats: dict[int, dict[str, float]] = {}
@@ -362,18 +185,18 @@ class SignalPanel(QWidget):
                                      signal.line.get_linewidth(), ratio)
                          for signal in signals]
 
-        self._fixed_font = QFontDatabase.systemFont(
-            QFontDatabase.SystemFont.FixedFont
-        )
-        if self.font().pointSizeF() > 0:
-            self._fixed_font.setPointSizeF(self.font().pointSizeF())
+        self._fixed_font = self.__create_fixed_font()
+        self._cursor_stats_timer = self.__create_cursor_stats_timer()
 
         self._groups: list[QTreeWidgetItem] = []
         self._items: list[QTreeWidgetItem] = []
         self.tree = self.__create_tree()
+        self.signals_header = SectionHeader("Signals")
         self.cursor_header = SectionHeader("Cursor")
         self.cursor_rows: dict[str, CursorRow] = {}
         self.stats_header = SectionHeader("Statistics")
+        self.copy_action = QAction("Copy", self)
+        self.copy_action.triggered.connect(self.copy)
         self.metric_actions: dict[str, QAction] = {}
         self.stats_table = self.__create_stats_table()
 
@@ -432,15 +255,75 @@ class SignalPanel(QWidget):
         self.tree.setCurrentItem(item)
         self.tree.scrollToItem(item)
 
-    @pyqtSlot(float)
-    def set_cursor(self, pos: float) -> None:
+    @property
+    def cursors(self) -> tuple[float, float]:
         """
-        Shows the values of the signals at the cursor position 'pos' (NaN if
-        there is no cursor)
+        Gets the positions of C1 and C2, NaN for a cursor which is not placed
         """
-        self._cursor = pos
+        return self._cursors
+
+    @property
+    def active_cursor(self) -> int:
+        """
+        Gets the active cursor: 1 or 2
+        """
+        return self._active
+
+    @pyqtSlot(float, float, int, bool)
+    def set_cursors(self,
+                    pos1: float,
+                    pos2: float,
+                    active: int = C1,
+                    dragging: bool = False) -> None:
+        """
+        Shows the readings of the cursors at the positions 'pos1' and 'pos2'
+        (NaN if a cursor is not placed) and the values of the signals at the
+        'active' cursor (1 or 2). The statistics between the cursors are
+        delayed while a cursor is 'dragging'
+        """
+        self._cursors = (pos1, pos2)
+        self._active = active
         self.__update_values()
+        self.__update_signals_note()
         self.__update_cursor_rows()
+        self.__update_cursor_stats(dragging)
+
+    def copy_text(self) -> str:
+        """
+        Gets the shown readings and statistics of the selected signal as
+        tab-separated values: the full name of the signal with its unit, the
+        shown rows of the cursor readings, the header of the shown columns of
+        the statistics and the rows of the shown metrics
+        """
+        rows = []
+        signal = self.__signal()
+        if signal is not None:
+            rows.append([signal.name] + ([signal.info.unit]
+                                         if signal.info.unit else []))
+        for cursor_row in self.cursor_rows.values():
+            if not cursor_row.name.isHidden():
+                rows.append([cursor_row.name.text(), cursor_row.x.text(),
+                             cursor_row.y.text()])
+        table = self.stats_table
+        columns = [column for column in range(table.columnCount())
+                   if not table.isColumnHidden(column)]
+        rows.append([""] + [table.horizontalHeaderItem(column).text()
+                            for column in columns])
+        for row in range(table.rowCount()):
+            if not table.isRowHidden(row):
+                rows.append([table.verticalHeaderItem(row).text()] +
+                            [table.item(row, column).text()
+                             for column in columns])
+        return "".join("\t".join(row) + "\n" for row in rows)
+
+    @pyqtSlot()
+    def copy(self) -> None:
+        """
+        Copies copy_text() into the clipboard
+
+        Slot for processing "triggered" signal from self.copy_action
+        """
+        QGuiApplication.clipboard().setText(self.copy_text())
 
     def set_view_range(self, left: float, right: float) -> None:
         """
@@ -457,6 +340,50 @@ class SignalPanel(QWidget):
         if self._selected is None:
             return None
         return self._signals[self._selected]
+
+    def __both_placed(self) -> bool:
+        """
+        Checks that both cursors are placed
+        """
+        return not any(math.isnan(pos) for pos in self._cursors)
+
+    def __values_pos(self) -> float:
+        """
+        Gets the position of the values of the list: the active cursor, the
+        other one if the active one is not placed, NaN without cursors
+        """
+        pos1, pos2 = self._cursors
+        if self._active == C2:
+            return pos1 if math.isnan(pos2) else pos2
+        return pos2 if math.isnan(pos1) else pos1
+
+    def __value(self, signal: PanelSignal | None, pos: float) -> float:
+        """
+        Gets the value of 'signal' at 'pos', NaN without a signal
+        """
+        if signal is None:
+            return math.nan
+        return value_at(signal.t, signal.y, pos, self._hold)
+
+    def __create_fixed_font(self) -> QFont:
+        """
+        Creates the fixed font of the numbers of the size of the panel font
+        """
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        if self.font().pointSizeF() > 0:
+            font.setPointSizeF(self.font().pointSizeF())
+        return font
+
+    def __create_cursor_stats_timer(self) -> QTimer:
+        """
+        Creates the timer delaying the statistics between the cursors while
+        a cursor is dragged
+        """
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(CURSOR_STATS_MS)
+        timer.timeout.connect(self.__show_cursor_stats)
+        return timer
 
     def __number_label(self) -> QLabel:
         """
@@ -527,9 +454,15 @@ class SignalPanel(QWidget):
         Creates the table of the statistics: metrics by rows, ranges by
         columns, with the context menu of the metrics
         """
+        spectrum = self._options.spectrum
         table = QTableWidget(len(METRICS), len(STATS_COLUMNS))
         table.setHorizontalHeaderLabels(list(STATS_COLUMNS))
-        table.setVerticalHeaderLabels([metric.title for metric in METRICS])
+        table.setVerticalHeaderLabels([metric.label(spectrum)
+                                       for metric in METRICS])
+        for column, tooltip in enumerate(STATS_TOOLTIPS):
+            table.horizontalHeaderItem(column).setToolTip(tooltip)
+        for row, metric in enumerate(METRICS):
+            table.verticalHeaderItem(row).setToolTip(metric.description)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -562,23 +495,40 @@ class SignalPanel(QWidget):
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 table.setItem(row, column, item)
 
-        for metric in METRICS:
-            if metric.spectrum or not self._options.spectrum:
-                action = QAction(metric.title, self)
-                action.setCheckable(True)
-                action.setChecked(metric.key in self._metrics)
-                action.triggered.connect(
-                    lambda checked, key=metric.key:
-                        self.__toggle_metric(key, checked)
-                )
-                self.metric_actions[metric.key] = action
+        menu = self.__create_stats_menu()
         for widget in (table, table.horizontalHeader(),
                        table.verticalHeader()):
             widget.setContextMenuPolicy(
                 Qt.ContextMenuPolicy.ActionsContextMenu
             )
-            widget.addActions(list(self.metric_actions.values()))
+            widget.addActions(menu)
         return table
+
+    def __create_stats_menu(self) -> list[QAction]:
+        """
+        Creates the actions of the context menu of the statistics: Copy and
+        the checkable metrics by groups, separated
+        """
+        spectrum = self._options.spectrum
+        menu = [self.copy_action]
+        for group in METRIC_GROUPS:
+            actions = []
+            for metric in METRICS:
+                if metric.group == group and (metric.spectrum or not spectrum):
+                    action = QAction(metric.label(spectrum), self)
+                    action.setCheckable(True)
+                    action.setChecked(metric.key in self._metrics)
+                    action.triggered.connect(
+                        lambda checked, key=metric.key:
+                            self.__toggle_metric(key, checked)
+                    )
+                    self.metric_actions[metric.key] = action
+                    actions.append(action)
+            if actions:
+                separator = QAction(self)
+                separator.setSeparator(True)
+                menu += [separator] + actions
+        return menu
 
     def __create_signals_section(self) -> QWidget:
         """
@@ -588,7 +538,7 @@ class SignalPanel(QWidget):
         layout = QVBoxLayout(section)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.setSpacing(4)
-        layout.addWidget(SectionHeader("Signals"))
+        layout.addWidget(self.signals_header)
         layout.addWidget(self.tree)
         return section
 
@@ -606,7 +556,7 @@ class SignalPanel(QWidget):
         grid.setColumnStretch(3, 1)
         for column, title in ((2, "f" if self._options.spectrum else "t"),
                               (3, "y")):
-            label = _secondary_label(title)
+            label = secondary_label(title)
             label.setAlignment(Qt.AlignmentFlag.AlignRight |
                                Qt.AlignmentFlag.AlignVCenter)
             grid.addWidget(label, 0, column)
@@ -618,12 +568,20 @@ class SignalPanel(QWidget):
             for column, widget in enumerate(cursor_row.widgets()):
                 grid.addWidget(widget, row, column)
             self.cursor_rows[key] = cursor_row
-        self.cursor_rows["c1"].sample.setPixmap(line_pixmap(
-            self._options.cursor_color, self._options.cursor_style,
-            self._options.cursor_width, ratio
-        ))
-        self.cursor_rows["rate"].name.setToolTip("1/Δt and Δy/Δt")
-        # The second cursor is not implemented yet
+        for key, style in (("c1", self._options.cursor_style),
+                           ("c2", second_cursor_style(
+                               self._options.cursor_style
+                           ))):
+            self.cursor_rows[key].sample.setPixmap(line_pixmap(
+                self._options.cursor_color, style,
+                self._options.cursor_width, ratio
+            ))
+        self.cursor_rows["delta"].name.setToolTip(
+            "Δf = f2 − f1" if self._options.spectrum else
+            "Δt = t2 − t1 and Δy = y2 − y1"
+        )
+        self.cursor_rows["rate"].name.setToolTip("1/|Δt| and Δy/Δt")
+        # Shown when the second cursor is placed
         for key in ("c2", "delta", "rate"):
             self.cursor_rows[key].set_visible(False)
 
@@ -719,8 +677,7 @@ class SignalPanel(QWidget):
             metrics.discard(key)
         self._metrics = known_metrics(metrics)
         self.__apply_metric_rows()
-        self.__show_stats(STATS_ALL, self.__all_stats())
-        self.__show_stats(STATS_VIEW, self.__view_stats())
+        self.__show_all_stats()
         self.metrics_changed.emit(self.metrics)
 
     def __update_selected(self) -> None:
@@ -741,15 +698,33 @@ class SignalPanel(QWidget):
             self.stats_header.set_signal(sample, name, tooltip,
                                          f"[{unit}]" if unit else "")
         self.__update_cursor_rows()
+        self.__show_all_stats()
+
+    def __show_all_stats(self) -> None:
+        """
+        Shows the statistics of the selected signal in all columns
+        """
         self.__show_stats(STATS_ALL, self.__all_stats())
         self.__show_stats(STATS_VIEW, self.__view_stats())
+        self._cursor_stats_timer.stop()
+        self.__show_cursor_stats()
+
+    def __update_signals_note(self) -> None:
+        """
+        Shows at which cursor the values of the list are if both cursors are
+        placed
+        """
+        note = f"at C{self._active}" if self.__both_placed() else ""
+        if note != self.signals_header.note.text():
+            self.signals_header.set_note(note)
 
     def __update_values(self) -> None:
         """
-        Shows the values of the signals at the cursor in the list, only their
-        units of the secondary color if there is no cursor
+        Shows the values of the signals at the active cursor in the list, only
+        their units of the secondary color if there is no cursor
         """
-        at_cursor = not math.isnan(self._cursor)
+        pos = self.__values_pos()
+        at_cursor = not math.isnan(pos)
         if at_cursor != self._values_at_cursor:
             brush = None if at_cursor else self.palette().brush(SECONDARY)
             for item in self._items:
@@ -759,8 +734,7 @@ class SignalPanel(QWidget):
         changed = False
         for signal, item in zip(self._signals, self._items):
             if at_cursor:
-                text = _value_text(value_at(signal.t, signal.y, self._cursor,
-                                            self._options.hold), signal.info)
+                text = _value_text(self.__value(signal, pos), signal.info)
             else:
                 text = signal.info.unit or ""
             if item.text(1) != text:
@@ -779,22 +753,98 @@ class SignalPanel(QWidget):
 
     def __update_cursor_rows(self) -> None:
         """
-        Shows the cursor position and the value of the selected signal at it
+        Shows the readings of the cursors: the positions of the cursors with
+        the values of the selected signal at them, the differences and the
+        rates of the selected signal between the cursors if both are placed.
+        The name of the active cursor is bold
         """
-        row = self.cursor_rows["c1"]
         signal = self.__signal()
-        if math.isnan(self._cursor):
-            row.x.setText(NO_VALUE)
-            row.y.setText(NO_VALUE)
+        both = self.__both_placed()
+        rows = self.cursor_rows
+        rows["c2"].set_visible(not math.isnan(self._cursors[1]))
+        rows["delta"].set_visible(both)
+        rows["rate"].set_visible(both and not self._options.spectrum)
+
+        values = []
+        for (key, cursor), pos in zip((("c1", C1), ("c2", C2)),
+                                      self._cursors):
+            row = rows[key]
+            set_bold(row.name, cursor == self._active and
+                                not math.isnan(pos))
+            value = math.nan if math.isnan(pos) else \
+                    self.__value(signal, pos)
+            values.append(value)
+            if math.isnan(pos):
+                row.x.setText(NO_VALUE)
+                row.y.setText(NO_VALUE)
+                continue
+            row.x.setText(format_time(pos, self._x_unit))
+            row.y.setText(NO_VALUE if signal is None else
+                          _value_text(value, signal.info))
+        if both:
+            self.__update_delta_rows(signal, self._cursors[1] -
+                                     self._cursors[0], values[1] - values[0])
+
+    def __update_delta_rows(self,
+                            signal: PanelSignal | None,
+                            dt: float,
+                            dy: float) -> None:
+        """
+        Shows the differences 'dt' = t2 - t1 and 'dy' = y2 - y1 of the
+        positions of the cursors and of the values of 'signal' at them, the
+        frequency 1/|dt| and the rate dy/dt
+        """
+        delta, rate = self.cursor_rows["delta"], self.cursor_rows["rate"]
+        delta.x.setText(format_signed_time(dt, self._x_unit))
+        delta.y.setText(NO_VALUE if signal is None else
+                        _with_unit(format_signed(dy), dy, signal.info.unit))
+        if self._options.spectrum:
             return
-        row.x.setText(format_time(self._cursor, self._x_unit))
-        if signal is None:
-            row.y.setText(NO_VALUE)
+        if dt == 0:
+            rate.x.setText(NO_VALUE)
+            rate.y.setText(NO_VALUE)
+            return
+        frequency = 1.0 / abs(dt)
+        rate.x.setText(format_frequency(frequency) if self._x_unit == "s"
+                       else format_number(frequency))
+        # The rate of a value table makes no sense
+        if signal is None or signal.info.choices:
+            rate.y.setText(NO_VALUE)
+            return
+        slope = dy / dt
+        unit = None
+        if self._x_unit == "s":
+            unit = f"{signal.info.unit}/s" if signal.info.unit else "/s"
+        rate.y.setText(_with_unit(format_number(slope), slope, unit))
+
+    def __update_cursor_stats(self, dragging: bool) -> None:
+        """
+        Shows the column of the statistics between the cursors if both of
+        them are placed. While a cursor is 'dragging' the statistics are
+        updated CURSOR_STATS_MS after its last move, otherwise at once
+        """
+        table = self.stats_table
+        shown = not table.isColumnHidden(STATS_CURSORS)
+        both = self.__both_placed()
+        if both != shown:
+            table.setColumnHidden(STATS_CURSORS, not both)
+        if not both:
+            self._cursor_stats_timer.stop()
+        elif dragging and shown:
+            self._cursor_stats_timer.start()
         else:
-            row.y.setText(_value_text(value_at(signal.t, signal.y,
-                                               self._cursor,
-                                               self._options.hold),
-                                      signal.info))
+            self._cursor_stats_timer.stop()
+            self.__show_cursor_stats()
+
+    @pyqtSlot()
+    def __show_cursor_stats(self) -> None:
+        """
+        Shows the statistics of the selected signal between the cursors
+
+        Slot for processing "timeout" signal from self._cursor_stats_timer
+        """
+        if not self.stats_table.isColumnHidden(STATS_CURSORS):
+            self.__show_stats(STATS_CURSORS, self.__cursor_stats())
 
     def __all_stats(self) -> dict[str, float] | None:
         """
@@ -809,7 +859,7 @@ class SignalPanel(QWidget):
         if missing:
             signal = self._signals[self._selected]
             cache.update(range_stats(signal.t, signal.y, -math.inf, math.inf,
-                                     missing))
+                                     missing, self._hold))
         return cache
 
     def __view_stats(self) -> dict[str, float] | None:
@@ -820,7 +870,20 @@ class SignalPanel(QWidget):
         if signal is None or self._view is None:
             return None
         return range_stats(signal.t, signal.y, *self._view,
-                           [metric.key for metric in self.__shown_metrics()])
+                           [metric.key for metric in self.__shown_metrics()],
+                           self._hold)
+
+    def __cursor_stats(self) -> dict[str, float] | None:
+        """
+        Gets the shown metrics of the selected signal between the cursors
+        """
+        signal = self.__signal()
+        if signal is None or not self.__both_placed():
+            return None
+        return range_stats(signal.t, signal.y, min(self._cursors),
+                           max(self._cursors),
+                           [metric.key for metric in self.__shown_metrics()],
+                           self._hold)
 
     def __show_stats(self, column: int, stats: dict[str, float] | None) -> None:
         """
@@ -832,7 +895,8 @@ class SignalPanel(QWidget):
             if stats is None or signal is None or metric.key not in stats:
                 text = NO_VALUE
             else:
-                text = _metric_text(metric, stats[metric.key], signal.info)
+                text = metric_text(metric, stats[metric.key], signal.info,
+                                   self._x_unit)
             item = self.stats_table.item(row, column)
             if item.text() != text:
                 item.setText(text)

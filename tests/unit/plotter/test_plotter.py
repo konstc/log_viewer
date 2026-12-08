@@ -557,7 +557,7 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     panel = pwin.panel
     assert [panel.item(idx).text(1) for idx in range(2)] == ["unit", ""]
     assert panel.stats_header.unit.text() == "[unit]"
-    panel.set_cursor(3.0)
+    panel.set_cursors(3.0, np.nan)
     assert [panel.item(idx).text(1) for idx in range(2)] == \
            ["3 unit", "3 (On)"]
     assert panel.cursor_rows["c1"].x.text() == "3.000000 s"
@@ -574,7 +574,7 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     panel = pwin.panel
     assert [panel.item(idx).text(1) for idx in range(2)] == ["", ""]
     assert panel.stats_header.unit.isHidden()
-    panel.set_cursor(0.25)
+    panel.set_cursors(0.25, np.nan)
     assert panel.cursor_rows["c1"].x.text() == "0.25"
     assert "(" not in panel.item(1).text(1)
     pwin.close()

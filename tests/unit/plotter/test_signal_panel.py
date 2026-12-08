@@ -1,20 +1,23 @@
 """ Unit-tests for signal_panel.py entities in plot windows """
 
 import math
+import time
 
 from matplotlib.lines import STEP_LOOKUP_MAP
 import pandas as pd
 import pytest
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFontDatabase, QPalette
+from PyQt6.QtGui import QFontDatabase, QGuiApplication, QPalette
 from PyQt6.QtWidgets import QLabel, QSizePolicy
 
 # modules under test
-from plotter import SignalInfo, SignalPanel, range_stats
+from plotter import DEFAULT_METRICS, METRICS, METRICS_BY_KEY, SignalInfo, \
+                    SignalPanel, range_stats
 from plotter.plot_window import HIGHLIGHT_WIDTH
-from plotter.signal_panel import NO_VALUE, STATS_ALL, STATS_COLUMNS, \
-                                 STATS_CURSORS, STATS_VIEW, SignalTree, \
-                                 line_pixmap
+from plotter.signal_panel import CURSOR_STATS_MS, NO_VALUE, PANEL_WIDTH, \
+                                 STATS_ALL, STATS_COLUMNS, STATS_CURSORS, \
+                                 STATS_VIEW, SignalTree, line_pixmap, \
+                                 metric_text
 
 SPEED_SA0 = "CAN0.SA0.PDU2.GE0.EEC1.EngineSpeed"
 SPEED_SA3 = "CAN0.SA3.PDU2.GE0.EEC1.EngineSpeed"
@@ -77,8 +80,29 @@ def c1_texts(panel: SignalPanel) -> tuple[str, str]:
     """
     Gets the texts of X and Y of the C1 row of the cursor readings
     """
-    row = panel.cursor_rows["c1"]
+    return row_texts(panel, "c1")
+
+def row_texts(panel: SignalPanel, key: str) -> tuple[str, str]:
+    """
+    Gets the texts of X and Y of the row 'key' of the cursor readings
+    """
+    row = panel.cursor_rows[key]
     return row.x.text(), row.y.text()
+
+def shown_rows(panel: SignalPanel) -> list[str]:
+    """
+    Gets the keys of the shown rows of the cursor readings
+    """
+    return [key for key, row in panel.cursor_rows.items()
+            if not row.name.isHidden()]
+
+def menu_texts(widget) -> list[str]:
+    """
+    Gets the texts of the actions of the context menu of 'widget', "-" for
+    separators
+    """
+    return ["-" if action.isSeparator() else action.text()
+            for action in widget.actions()]
 
 def test_signal_panel_layout(make_plot_window):
     """
@@ -126,6 +150,9 @@ def test_signal_panel_layout(make_plot_window):
     for key in ("c2", "delta", "rate"):
         assert all(widget.isHidden()
                    for widget in panel.cursor_rows[key].widgets())
+    assert not panel.cursor_rows["c2"].sample.pixmap().isNull()
+    assert panel.signals_header.title.text() == "Signals"
+    assert panel.signals_header.note.isHidden()
 
     table = panel.stats_table
     assert [table.horizontalHeaderItem(col).text()
@@ -266,7 +293,7 @@ def test_signal_panel_selection(make_plot_window):
     pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit="s",
                             drawstyle="steps")
     panel = pwin.panel
-    panel.set_cursor(12.0)
+    panel.set_cursors(12.0, math.nan)
     assert panel.cursor_header.name.full_text() == \
            "SA0.PDU2.GE0.EEC1.EngineSpeed"
     assert c1_texts(panel) == ("12.000000 s", "900 rpm")
@@ -280,15 +307,19 @@ def test_signal_panel_selection(make_plot_window):
     assert panel.cursor_header.unit.isHidden()
     assert panel.stats_header.unit.text() == "[degC]"
     assert c1_texts(panel) == ("12.000000 s", "85 degC")
+    # Held values weighted by time: 80.5, 85 and 90 for 10 s each
     assert stats_column(panel, STATS_ALL) == {"Min": "80.5", "Max": "90",
-                                              "RMS": "85.9495"}
+                                              "P-P": "9.5", "Mean": "85.1667",
+                                              "RMS": "85.255"}
 
     panel.select(3)
     assert panel.stats_header.unit.isHidden()
     assert c1_texts(panel)[1] == "1 (On)"
+    # The last sample has no duration
     assert stats_column(panel, STATS_ALL) == {"Min": "1 (On)",
                                               "Max": "2 (Error)",
-                                              "RMS": "1.58114"}
+                                              "P-P": "1", "Mean": "1",
+                                              "RMS": "1"}
 
 def test_signal_panel_highlight(make_plot_window):
     """
@@ -346,14 +377,14 @@ def test_signal_panel_values(drawstyle, pos, expected, make_plot_window):
                for idx in range(4))
     assert c1_texts(panel) == (NO_VALUE, NO_VALUE)
 
-    panel.set_cursor(pos)
+    panel.set_cursors(pos, math.nan)
     assert [panel.item(idx).text(1) for idx in range(4)] == expected
     assert all(panel.item(idx).data(1, Qt.ItemDataRole.ForegroundRole) is None
                for idx in range(4))
     assert all(panel.item(idx).textAlignment(1) & Qt.AlignmentFlag.AlignRight
                for idx in range(4))
 
-    panel.set_cursor(math.nan)
+    panel.set_cursors(math.nan, math.nan)
     assert [panel.item(idx).text(1) for idx in range(4)] == units
     assert c1_texts(panel) == (NO_VALUE, NO_VALUE)
 
@@ -371,7 +402,7 @@ def test_signal_panel_steps_values(make_plot_window):
     ]
     pwin = make_plot_window(plot_set, drawstyle="steps")
     for pos in [0, 5, 7, 10, 15, 20, 24, 25]:
-        pwin.panel.set_cursor(float(pos))
+        pwin.panel.set_cursors(float(pos), math.nan)
         for idx, signal in enumerate(pwin.signals):
             line = signal.line
             xs, ys = STEP_LOOKUP_MAP[line.get_drawstyle()](line.get_xdata(),
@@ -392,10 +423,11 @@ def test_signal_panel_all_stats_once(make_plot_window, monkeypatch):
     Step 2: Check that the statistics of each signal are computed once
     """
     calls = []
-    def counted(t, y, x0, x1, metrics=None):
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def counted(t, y, x0, x1, metrics=None, hold=False):
         if x0 == -math.inf:
             calls.append(id(t))
-        return range_stats(t, y, x0, x1, metrics)
+        return range_stats(t, y, x0, x1, metrics, hold)
     monkeypatch.setattr("plotter.signal_panel.range_stats", counted)
 
     pwin = make_plot_window(two_axes_set())
@@ -412,7 +444,8 @@ def test_signal_panel_view_stats(make_plot_window, monkeypatch, qtbot):
         the original view
     Step 1: Count the calls of range_stats() for the visible range
     Step 2: Zoom the X axis and check that View is updated for the selected
-        signal only, after the delay, while All is kept
+        signal only, after the delay, while All is kept. View includes the
+        values interpolated at the edges of the view: Min is 850 at 5
     Step 3: Zoom out of the samples and check that View is N/A
     """
     pwin = make_plot_window(two_axes_set())
@@ -421,16 +454,18 @@ def test_signal_panel_view_stats(make_plot_window, monkeypatch, qtbot):
     all_stats = stats_column(panel, STATS_ALL)
 
     calls = []
-    def counted(t, y, x0, x1, metrics=None):
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def counted(t, y, x0, x1, metrics=None, hold=False):
         calls.append((id(t), x0, x1))
-        return range_stats(t, y, x0, x1, metrics)
+        return range_stats(t, y, x0, x1, metrics, hold)
     monkeypatch.setattr("plotter.signal_panel.range_stats", counted)
 
     pwin.canvas.figure.axes[1].set_xlim(5, 25)
     assert not calls
-    qtbot.waitUntil(lambda: stats_column(panel, STATS_VIEW)["Min"] == "900")
-    assert stats_column(panel, STATS_VIEW) == {"Min": "900", "Max": "1000",
-                                               "RMS": "951.315"}
+    qtbot.waitUntil(lambda: stats_column(panel, STATS_VIEW)["Min"] == "850")
+    assert stats_column(panel, STATS_VIEW) == {"Min": "850", "Max": "1000",
+                                               "P-P": "150", "Mean": "940.625",
+                                               "RMS": "941.768"}
     assert stats_column(panel, STATS_ALL) == all_stats
     assert calls == [(id(pwin.signals[0].t), 5, 25)]
 
@@ -444,39 +479,49 @@ def test_signal_panel_metrics_menu(make_plot_window):
 
     Step 0: Instantiate a PlotWindow with the metrics from the settings
         (unknown ids are ignored)
-    Step 1: Check that the menu of the table and its headers has checkable
-        actions of all metrics
-    Step 2: Show RMS and check that its row is shown and computed and
+    Step 1: Check that the menu of the table and its headers has Copy and
+        checkable actions of all metrics by groups separated
+    Step 2: Check the tooltips of the rows with the definitions of metrics
+    Step 3: Show RMS and check that its row is shown and computed and
         panel_settings_changed is emitted
-    Step 3: Hide Min and Max and check the emitted settings
+    Step 4: Hide Min and Max and check the emitted settings
     """
-    pwin = make_plot_window(two_axes_set(), metrics=["max", "mean", "min"])
+    pwin = make_plot_window(two_axes_set(), metrics=["max", "mean", "min",
+                                                     "unknown"])
     panel = pwin.panel
     table = panel.stats_table
     emitted = []
     pwin.panel_settings_changed.connect(emitted.append)
 
-    assert list(stats_column(panel, STATS_ALL)) == ["Min", "Max"]
+    assert list(stats_column(panel, STATS_ALL)) == ["Min", "Max", "Mean"]
     actions = panel.metric_actions
-    assert list(actions) == ["min", "max", "rms"]
-    assert [action.isChecked() for action in actions.values()] == \
-           [True, True, False]
+    assert list(actions) == list(METRICS_BY_KEY)
+    assert [key for key, action in actions.items() if action.isChecked()] == \
+           ["min", "max", "mean"]
     for widget in (table, table.horizontalHeader(), table.verticalHeader()):
         assert widget.contextMenuPolicy() == \
                Qt.ContextMenuPolicy.ActionsContextMenu
-        assert widget.actions() == list(actions.values())
+        assert menu_texts(widget) == [
+            "Copy", "-", "Min", "Max", "P-P", "Mean", "RMS", "Std",
+            "Integral", "-", "t(Min)", "t(Max)", "-", "Changes", "Duty", "-",
+            "N", "Period", "Period min", "Period max",
+        ]
+    for row, metric in enumerate(METRICS):
+        assert table.verticalHeaderItem(row).toolTip() == metric.description
 
     height = table.height()
     actions["rms"].trigger()
-    assert list(stats_column(panel, STATS_ALL)) == ["Min", "Max", "RMS"]
-    assert stats_column(panel, STATS_ALL)["RMS"] == "915.492"
+    assert list(stats_column(panel, STATS_ALL)) == ["Min", "Max", "Mean",
+                                                    "RMS"]
+    assert stats_column(panel, STATS_ALL)["RMS"] == "926.912"
     assert table.height() > height
-    assert emitted == [{"visible": True, "metrics": ["min", "max", "rms"]}]
+    assert emitted == [{"visible": True,
+                        "metrics": ["min", "max", "mean", "rms"]}]
 
     actions["min"].trigger()
     actions["max"].trigger()
-    assert list(stats_column(panel, STATS_ALL)) == ["RMS"]
-    assert emitted[-1] == {"visible": True, "metrics": ["rms"]}
+    assert list(stats_column(panel, STATS_ALL)) == ["Mean", "RMS"]
+    assert emitted[-1] == {"visible": True, "metrics": ["mean", "rms"]}
     assert pwin.panel_settings == emitted[-1]
 
 def test_signal_panel_toggle(make_plot_window):
@@ -499,35 +544,57 @@ def test_signal_panel_toggle(make_plot_window):
 
     button.trigger()
     assert not pwin.panel.isHidden()
-    assert emitted == [{"visible": True, "metrics": ["min", "max", "rms"]}]
+    assert emitted == [{"visible": True, "metrics": list(DEFAULT_METRICS)}]
 
     button.trigger()
     assert pwin.panel.isHidden()
-    assert emitted[-1] == {"visible": False, "metrics": ["min", "max", "rms"]}
+    assert emitted[-1] == {"visible": False, "metrics": list(DEFAULT_METRICS)}
 
 def test_signal_panel_spectrum(make_plot_window):
     """
     Unit-test for the panel of spectra
 
-    Step 0: Instantiate a PlotWindow of spectra with all metrics
+    Step 0: Instantiate a PlotWindow of spectra drawn with steps and the
+        metrics making sense for spectra or not
     Step 1: Check that X of the cursor is "f" without a unit of time
-    Step 2: Check that only Min and Max are shown and offered in the menu,
-        while RMS stays in the settings
+    Step 2: Place both cursors and check that Δ shows Δf by format_number()
+        and the rate is hidden
+    Step 3: Check that only the metrics of spectra are shown with f instead
+        of t and offered in the menu, while RMS stays in the settings
+    Step 4: Check that the values are interpolated: spectra are drawn with
+        lines
     """
     plot_set = [[pd.DataFrame({"freqs": [0.0, 0.125, 0.25],
                                "sig": [4.0, 2.5, 1.0]})]]
-    pwin = make_plot_window(plot_set, spectrum=True, time_unit=None)
+    pwin = make_plot_window(plot_set, spectrum=True, time_unit=None,
+                            drawstyle="steps",
+                            metrics=["min", "max", "rms", "t_max"])
     panel = pwin.panel
 
     labels = [label.text() for label in panel.findChildren(QLabel)]
     assert "f" in labels and "t" not in labels
-    panel.set_cursor(0.125)
+    panel.set_cursors(0.125, math.nan)
     assert c1_texts(panel) == ("0.125", "2.5")
 
-    assert list(stats_column(panel, STATS_ALL)) == ["Min", "Max"]
-    assert list(panel.metric_actions) == ["min", "max"]
+    panel.set_cursors(0.125, 0.25, 2)
+    assert row_texts(panel, "delta") == ("+0.125", "-1.5")
+    assert panel.cursor_rows["rate"].name.isHidden()
+    assert not panel.cursor_rows["delta"].name.isHidden()
+
+    assert stats_column(panel, STATS_ALL) == {"Min": "1", "Max": "4",
+                                              "f(Max)": "0"}
+    assert stats_column(panel, STATS_CURSORS) == {"Min": "1", "Max": "2.5",
+                                                  "f(Max)": "0.125"}
+    assert menu_texts(panel.stats_table) == [
+        "Copy", "-", "Min", "Max", "P-P", "-", "f(Min)", "f(Max)"
+    ]
+    assert list(panel.metric_actions) == ["min", "max", "p2p", "t_min",
+                                          "t_max"]
     panel.metric_actions["min"].trigger()
-    assert pwin.panel_settings["metrics"] == ["max", "rms"]
+    assert pwin.panel_settings["metrics"] == ["max", "rms", "t_max"]
+
+    panel.set_cursors(0.0625, math.nan)
+    assert c1_texts(panel) == ("0.0625", "3.25")
 
 def test_signal_panel_no_signals(qtbot):
     """
@@ -539,10 +606,17 @@ def test_signal_panel_no_signals(qtbot):
     qtbot.addWidget(panel)
     assert panel.selected is None
     assert panel.tree.topLevelItemCount() == 0
-    panel.set_cursor(1.0)
+    panel.set_cursors(1.0, 2.0, 2)
     panel.set_view_range(0.0, 1.0)
     assert c1_texts(panel) == ("1", NO_VALUE)
+    assert row_texts(panel, "delta") == ("+1", NO_VALUE)
+    assert row_texts(panel, "rate") == ("1", NO_VALUE)
     assert set(stats_column(panel, STATS_ALL).values()) == {NO_VALUE}
+    assert set(stats_column(panel, STATS_CURSORS).values()) == {NO_VALUE}
+    assert panel.copy_text() == "C1\t1\t—\nC2\t2\t—\nΔ\t+1\t—\n" \
+                                "Rate\t1\t—\n\tAll\tView\tC1–C2\n" + \
+                                "".join(f"{title}\t—\t—\t—\n" for title in
+                                        ("Min", "Max", "P-P", "Mean", "RMS"))
 
 def test_line_pixmap(qtbot):  # pylint: disable=unused-argument
     """
@@ -558,3 +632,300 @@ def test_line_pixmap(qtbot):  # pylint: disable=unused-argument
     assert image.pixelColor(20, 10).red() == 255
     assert image.pixelColor(20, 10).green() == 0
     assert image.pixelColor(20, 0).alpha() == 0
+
+def test_signal_panel_cursor_rows(make_plot_window):
+    """
+    Unit-test for the rows of the cursor readings with two cursors
+
+    Step 0: Instantiate a PlotWindow with signals with units over seconds
+    Step 1: Place C1 only and check that only its row is shown, its name is
+        bold
+    Step 2: Place C2 only and check that C1 shows "—", C2 is shown and bold
+    Step 3: Place both cursors and check that Δ and Rate are shown, the name
+        of the active cursor is bold
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit="s")
+    panel = pwin.panel
+    rows = panel.cursor_rows
+
+    panel.set_cursors(10.0, math.nan, 1)
+    assert shown_rows(panel) == ["c1"]
+    assert c1_texts(panel) == ("10.000000 s", "900 rpm")
+    assert rows["c1"].name.font().bold()
+
+    panel.set_cursors(math.nan, 20.0, 2)
+    assert shown_rows(panel) == ["c1", "c2"]
+    assert c1_texts(panel) == (NO_VALUE, NO_VALUE)
+    assert row_texts(panel, "c2") == ("20.000000 s", "1000 rpm")
+    assert not rows["c1"].name.font().bold()
+    assert rows["c2"].name.font().bold()
+
+    panel.set_cursors(10.0, 20.0, 1)
+    assert shown_rows(panel) == ["c1", "c2", "delta", "rate"]
+    assert rows["c1"].name.font().bold()
+    assert not rows["c2"].name.font().bold()
+    assert [rows[key].name.text() for key in shown_rows(panel)] == \
+           ["C1", "C2", "Δ", "Rate"]
+
+    panel.set_cursors(math.nan, math.nan, 1)
+    assert shown_rows(panel) == ["c1"]
+    assert not rows["c1"].name.font().bold()
+
+@pytest.mark.parametrize("pos1, pos2, delta, rate", [
+    (10.0, 10.0125, ("+12.500 ms", "+0.125 rpm"), ("80 Hz", "10 rpm/s")),
+    (10.0, 10.0005, ("+500.000 µs", "+0.005 rpm"), ("2 kHz", "10 rpm/s")),
+    (20.0, 10.0, ("-10.000000 s", "-100 rpm"), ("0.1 Hz", "10 rpm/s")),
+    (30.0, 25.0, ("-5.000000 s", "+25 rpm"), ("0.2 Hz", "-5 rpm/s")),
+    (10.0, 10.0, ("0.000000 s", "0 rpm"), (NO_VALUE, NO_VALUE)),
+    (10.0, 40.0, ("+30.000000 s", "N/A"), ("0.0333333 Hz", "N/A")),
+])
+def test_signal_panel_delta_rows(pos1, pos2, delta, rate, make_plot_window):
+    """
+    Unit-test for the differences and the rates between the cursors
+
+    Check the signed Δt in s/ms and Δy with the unit, the frequency 1/|Δt|
+    in Hz/kHz and the rate Δy/Δt in rpm/s, "—" for Δt = 0 and N/A after the
+    end of the signal drawn with lines
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit="s")
+    pwin.panel.set_cursors(pos1, pos2, 2)
+    assert row_texts(pwin.panel, "delta") == delta
+    assert row_texts(pwin.panel, "rate") == rate
+
+def test_signal_panel_rate_units(make_plot_window):
+    """
+    Unit-test for the units of the rates
+
+    Step 0: Check that the rate of a value table is "—", while Δy is a
+        number without the names of the values
+    Step 1: Check that a signal without a unit gets "/s"
+    Step 2: Check that the rates over an unknown unit of the X axis are
+        numbers without units, while Δy keeps its unit
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit="s")
+    pwin.panel.select(3)
+    pwin.panel.set_cursors(0.0, 20.0, 1)
+    assert row_texts(pwin.panel, "delta") == ("+20.000000 s", "+1")
+    assert row_texts(pwin.panel, "rate") == ("0.05 Hz", NO_VALUE)
+
+    plot_set = [[pd.DataFrame({"timestamp": [0, 10], "ratio": [0, 5]})]]
+    pwin = make_plot_window(plot_set, time_unit="s")
+    pwin.panel.set_cursors(0.0, 10.0, 1)
+    assert row_texts(pwin.panel, "rate") == ("0.1 Hz", "0.5 /s")
+
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit=None)
+    pwin.panel.set_cursors(10.0, 20.0, 1)
+    assert row_texts(pwin.panel, "delta") == ("+10", "+100 rpm")
+    assert row_texts(pwin.panel, "rate") == ("0.1", "10")
+
+def test_signal_panel_values_at_active(make_plot_window):
+    """
+    Unit-test for the values of the list at the active cursor
+
+    Step 0: Place both cursors with C2 active and check the values at C2 and
+        "at C2" in the header of the list
+    Step 1: Make C1 active and check the values at C1 and "at C1"
+    Step 2: Remove C2 and check that the note is hidden
+    Step 3: Place C2 only and check the values at it without the note, also
+        if C1 is called active
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO,
+                            drawstyle="steps")
+    panel = pwin.panel
+    note = panel.signals_header.note
+    at_12 = ["900 rpm", "700 rpm", "85 degC", "1 (On)"]
+    at_1 = ["800 rpm", "N/A", "N/A", "1 (On)"]
+
+    def values() -> list[str]:
+        return [panel.item(idx).text(1) for idx in range(4)]
+
+    panel.set_cursors(1.0, 12.0, 2)
+    assert values() == at_12
+    assert not note.isHidden() and note.text() == "at C2"
+    assert note.foregroundRole() == QPalette.ColorRole.PlaceholderText
+
+    panel.set_cursors(1.0, 12.0, 1)
+    assert values() == at_1
+    assert note.text() == "at C1"
+
+    panel.set_cursors(1.0, math.nan, 1)
+    assert values() == at_1
+    assert note.isHidden()
+
+    for active in (2, 1):
+        panel.set_cursors(math.nan, 12.0, active)
+        assert values() == at_12
+        assert note.isHidden()
+
+def test_signal_panel_cursor_stats(make_plot_window, monkeypatch):
+    """
+    Unit-test for the statistics between the cursors
+
+    Step 0: Check that C1–C2 is hidden with one cursor
+    Step 1: Place both cursors and check that C1–C2 is shown with the
+        statistics of the selected signal only, the order of the cursors
+        does not matter
+    Step 2: Select another signal and check that C1–C2 is updated at once
+    Step 3: Show N and check that it is computed for C1–C2
+    Step 4: Remove C2 and check that C1–C2 is hidden
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO)
+    panel = pwin.panel
+    table = panel.stats_table
+    calls = []
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def counted(t, y, x0, x1, metrics=None, hold=False):
+        if x0 == 10.0:
+            calls.append(id(t))
+        return range_stats(t, y, x0, x1, metrics, hold)
+    monkeypatch.setattr("plotter.signal_panel.range_stats", counted)
+
+    panel.set_cursors(10.0, math.nan, 1)
+    assert table.isColumnHidden(STATS_CURSORS)
+    assert not calls
+
+    for pos1, pos2 in ((10.0, 30.0), (30.0, 10.0)):
+        panel.set_cursors(pos1, pos2, 1)
+        assert not table.isColumnHidden(STATS_CURSORS)
+        assert stats_column(panel, STATS_CURSORS) == {
+            "Min": "900", "Max": "1000", "P-P": "100", "Mean": "962.5",
+            "RMS": "962.852",
+        }
+    assert calls == [id(pwin.signals[0].t)] * 2
+
+    panel.select(2)
+    assert stats_column(panel, STATS_CURSORS)["Min"] == "84.1"
+    assert stats_column(panel, STATS_CURSORS)["Max"] == "90"
+    assert calls[-1] == id(pwin.signals[2].t)
+
+    panel.metric_actions["n"].trigger()
+    assert stats_column(panel, STATS_CURSORS)["N"] == "2"
+
+    panel.set_cursors(10.0, math.nan, 1)
+    assert table.isColumnHidden(STATS_CURSORS)
+
+def test_signal_panel_cursor_stats_delay(make_plot_window, monkeypatch,
+                                         qtbot):
+    """
+    Unit-test for the statistics between the cursors while a cursor is
+    dragged
+
+    Step 0: Place both cursors and count the calls of range_stats()
+    Step 1: Move C2 several times while it is dragged and check that C1–C2
+        is not updated at once
+    Step 2: Wait for the update and check that it is computed once, not
+        earlier than CURSOR_STATS_MS after the last move
+    Step 3: Release C2 and check that C1–C2 is updated at once
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO)
+    panel = pwin.panel
+    panel.set_cursors(10.0, 30.0, 2)
+    assert stats_column(panel, STATS_CURSORS)["Mean"] == "962.5"
+    calls = []
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def counted(t, y, x0, x1, metrics=None, hold=False):
+        calls.append((x0, x1))
+        return range_stats(t, y, x0, x1, metrics, hold)
+    monkeypatch.setattr("plotter.signal_panel.range_stats", counted)
+
+    for pos in (25.0, 22.0, 20.0):
+        panel.set_cursors(10.0, pos, 2, True)
+    moved = time.monotonic()
+    assert not calls
+    assert stats_column(panel, STATS_CURSORS)["Mean"] == "962.5"
+    assert row_texts(panel, "c2")[1] == "1000 rpm"
+
+    qtbot.waitUntil(lambda: stats_column(panel, STATS_CURSORS)["Mean"] ==
+                    "950")
+    assert time.monotonic() - moved >= 0.9 * CURSOR_STATS_MS / 1000
+    assert calls == [(10.0, 20.0)]
+
+    panel.set_cursors(10.0, 15.0, 2, False)
+    assert stats_column(panel, STATS_CURSORS)["Mean"] == "925"
+    assert calls == [(10.0, 20.0), (10.0, 15.0)]
+    qtbot.wait(2 * CURSOR_STATS_MS)
+    assert len(calls) == 2
+
+def test_signal_panel_copy(make_plot_window):
+    """
+    Unit-test for copying the readings and the statistics
+
+    Step 0: Place both cursors and press Copy in the menu of the statistics
+    Step 1: Check the clipboard: the full name of the selected signal with
+        its unit, the shown readings and the shown statistics as
+        tab-separated values in the shown form
+    Step 2: Remove C2 and check that its rows and C1–C2 are not copied
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit="s",
+                            drawstyle="steps")
+    panel = pwin.panel
+    panel.set_cursors(10.0, 20.0, 1)
+    assert panel.stats_table.actions()[0] is panel.copy_action
+    panel.copy_action.trigger()
+    view = stats_column(panel, STATS_VIEW)
+    assert view == stats_column(panel, STATS_ALL)
+    assert QGuiApplication.clipboard().text() == (
+        f"{SPEED_SA0}\trpm\n"
+        "C1\t10.000000 s\t900 rpm\n"
+        "C2\t20.000000 s\t1000 rpm\n"
+        "Δ\t+10.000000 s\t+100 rpm\n"
+        "Rate\t0.1 Hz\t10 rpm/s\n"
+        "\tAll\tView\tC1–C2\n"
+        f"Min\t800\t{view['Min']}\t900\n"
+        f"Max\t1000\t{view['Max']}\t1000\n"
+        f"P-P\t200\t{view['P-P']}\t100\n"
+        f"Mean\t900\t{view['Mean']}\t900\n"
+        f"RMS\t903.696\t{view['RMS']}\t900\n"
+    )
+
+    panel.select(3)
+    panel.set_cursors(10.0, math.nan, 1)
+    assert panel.copy_text().split("\n")[:3] == [
+        STATE, "C1\t10.000000 s\t1 (On)", "\tAll\tView"
+    ]
+
+def test_signal_panel_width(make_plot_window, qtbot):
+    """
+    Unit-test for the default width of the panel
+
+    Check that three columns of the statistics fit a time of 11 characters
+    at PANEL_WIDTH without eliding
+    """
+    pwin = make_plot_window(two_axes_set(), signal_info=INFO, time_unit="s")
+    pwin.resize(1200, 800)
+    qtbot.waitExposed(pwin)
+    panel = pwin.panel
+    panel.set_cursors(10.0, 20.0, 1)
+    qtbot.waitUntil(lambda: panel.width() == PANEL_WIDTH)
+    table = panel.stats_table
+    for column in range(len(STATS_COLUMNS)):
+        table.item(0, column).setText("12.345678 s")
+        assert table.sizeHintForColumn(column) <= table.columnWidth(column)
+
+@pytest.mark.parametrize("key, value, unit, x_unit, expected", [
+    ("min", 1.0, None, "s", "1 (On)"),
+    ("p2p", 1.0, "rpm", "s", "1"),
+    ("integral", 12.5, "rpm", "s", "12.5 rpm·s"),
+    ("integral", 12.5, "rpm", None, "12.5"),
+    ("integral", 12.5, None, "s", "12.5"),
+    ("integral", math.nan, "rpm", "s", "N/A"),
+    ("duty", 50.0, "rpm", "s", "50 %"),
+    ("duty", 100 / 3, None, "s", "33.3333 %"),
+    ("duty", math.nan, None, "s", "N/A"),
+    ("n", 3.0, "rpm", "s", "3"),
+    ("changes", 0.0, None, None, "0"),
+    ("t_min", 0.0125, "rpm", "s", "12.500 ms"),
+    ("period", 0.0125, "rpm", None, "0.0125"),
+    ("period", math.nan, "rpm", "s", "N/A"),
+])
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def test_metric_text(key, value, unit, x_unit, expected):
+    """
+    Unit-test for metric_text() function
+
+    Check the texts of the kinds of metrics: values with the names of the
+    value table, numbers, integrals with the unit times seconds, percents,
+    counts and positions on the X axis
+    """
+    info = SignalInfo(unit=unit, choices={1: "On"})
+    assert metric_text(METRICS_BY_KEY[key], value, info, x_unit) == expected
