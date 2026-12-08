@@ -6,11 +6,29 @@ import numpy as np
 import pytest
 
 # modules under test
-from plotter import DEFAULT_METRICS, METRICS, METRICS_BY_KEY, known_metrics, \
-                    range_stats, value_at
+from plotter import DEFAULT_METRICS, METRIC_GROUPS, METRICS, METRICS_BY_KEY, \
+                    MetricKind, known_metrics, range_stats, segment, value_at
 
 T = np.array([0.0, 10.0, 20.0, 30.0])
 Y = np.array([2.0, 3.0, -1.0, 5.0])
+
+# Metrics which are not NaN for an empty range
+COUNTS = ("changes", "n")
+# Metrics computed for a range of zero length
+AT_POINT = ("min", "max", "p2p", "t_min", "t_max", "changes", "n")
+
+def arrays(*values) -> list[np.ndarray]:
+    """
+    Gets float64 arrays of the lists 'values'
+    """
+    return [np.array(value, dtype=np.float64) for value in values]
+
+def approx(expected: dict[str, float]) -> dict:
+    """
+    Gets 'expected' metrics compared approximately, NaN equal to NaN
+    """
+    return {key: pytest.approx(value, nan_ok=True)
+            for key, value in expected.items()}
 
 @pytest.mark.parametrize("x, hold, expected", [
     # exactly at the samples
@@ -81,40 +99,254 @@ def test_value_at_duplicate_times():
     assert value_at(t, y, 1.0, True) == 3.0
     assert value_at(t, y, 1.5, False) == 4.0
 
-def test_range_stats():
+@pytest.mark.parametrize("x0, x1, hold, nodes, samples, prev", [
+    # ends between the samples: the values of the curve at the ends
+    (5.0, 25.0, False, ([5, 10, 20, 25], [2.5, 3, -1, 2]),
+     ([10, 20], [3, -1]), 2.0),
+    (5.0, 25.0, True, ([5, 10, 20, 25], [2, 3, -1, -1]),
+     ([10, 20], [3, -1]), 2.0),
+    # ends at the samples: they are nodes and samples, not inner nodes
+    (10.0, 20.0, True, ([10, 20], [3, -1]), ([10, 20], [3, -1]), 2.0),
+    # clipped to the signal
+    (-10.0, 100.0, False, ([0, 10, 20, 30], [2, 3, -1, 5]),
+     ([0, 10, 20, 30], [2, 3, -1, 5]), np.nan),
+    (-math.inf, math.inf, True, ([0, 10, 20, 30], [2, 3, -1, 5]),
+     ([0, 10, 20, 30], [2, 3, -1, 5]), np.nan),
+    (25.0, 100.0, True, ([25, 30], [-1, 5]), ([30], [5]), -1.0),
+    # a range of zero length
+    (10.0, 10.0, False, ([10, 10], [3, 3]), ([10], [3]), 2.0),
+    (15.0, 15.0, False, ([15, 15], [1, 1]), ([], []), 3.0),
+    (30.0, 40.0, False, ([30, 30], [5, 5]), ([30], [5]), -1.0),
+])
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def test_segment(x0, x1, hold, nodes, samples, prev):
     """
-    Unit-test for range_stats() function
+    Unit-test for segment() function
 
-    Step 0: Check the metrics of the full range
-    Step 1: Check the metrics of a partial range with both ends at samples:
-        they are included
-    Step 2: Check that a range between samples contains only the samples
-        inside it
-    Step 3: Check that ranges without samples give NaN for all metrics
+    Check that the range is clipped to the signal, the nodes are its ends
+    with the values of the drawn curve (held with 'hold', interpolated
+    otherwise) and the samples strictly inside, the samples are the ones at
+    the range with its ends and the previous value is the last sample before
+    the range
     """
-    stats = range_stats(T, Y, -math.inf, math.inf)
-    assert list(stats) == ["min", "max", "rms"]
-    assert stats["min"] == -1.0
-    assert stats["max"] == 5.0
-    assert stats["rms"] == pytest.approx(math.sqrt((4 + 9 + 1 + 25) / 4))
-    assert range_stats(T, Y, 0.0, 30.0) == stats
+    seg = segment(T, Y, x0, x1, hold)
+    assert not seg.empty
+    assert (seg.x0, seg.x1) == (nodes[0][0], nodes[0][-1])
+    assert seg.duration == nodes[0][-1] - nodes[0][0]
+    assert seg.hold == hold
+    assert list(seg.node_t) == nodes[0]
+    assert list(seg.node_y) == pytest.approx(nodes[1])
+    assert list(seg.t) == samples[0]
+    assert list(seg.y) == samples[1]
+    assert seg.prev == pytest.approx(prev, nan_ok=True)
 
-    stats = range_stats(T, Y, 10.0, 20.0)
-    assert (stats["min"], stats["max"]) == (-1.0, 3.0)
-    assert stats["rms"] == pytest.approx(math.sqrt(5))
+@pytest.mark.parametrize("x0, x1, t", [
+    (31.0, 40.0, T),
+    (-10.0, -1.0, T),
+    (20.0, 10.0, T),
+    (np.nan, 10.0, T),
+    (0.0, np.nan, T),
+    (-math.inf, math.inf, np.empty(0)),
+])
+def test_segment_empty(x0, x1, t):
+    """
+    Unit-test for segment() function with an empty range
 
-    stats = range_stats(T, Y, 5.0, 25.0)
-    assert (stats["min"], stats["max"]) == (-1.0, 3.0)
-    stats = range_stats(T, Y, 10.0, 10.0)
-    assert (stats["min"], stats["max"], stats["rms"]) == (3.0, 3.0, 3.0)
+    Check that a range out of the signal, a reversed range, a range with NaN
+    ends and a signal without samples give an empty segment without nodes and
+    samples
+    """
+    seg = segment(t, Y[:t.size], x0, x1, False)
+    assert seg.empty
+    assert seg.node_t.size == seg.node_y.size == seg.t.size == 0
+    assert math.isnan(seg.duration)
 
-    for x0, x1 in [(11.0, 19.0), (-10.0, -1.0), (31.0, 40.0), (20.0, 10.0),
-                   (np.nan, np.nan)]:
-        stats = range_stats(T, Y, x0, x1)
-        assert list(stats) == ["min", "max", "rms"]
-        assert all(np.isnan(value) for value in stats.values()), (x0, x1)
+def test_metrics_constant():
+    """
+    Unit-test for the metrics of a constant signal sampled irregularly
+
+    Check every metric with the values held and interpolated: the level is
+    the constant, the extremes are at the start, there are no changes, the
+    periods are the distances between the samples
+    """
+    t, y = arrays([0, 1, 2, 4], [3, 3, 3, 3])
+    expected = {
+        "min": 3, "max": 3, "p2p": 0, "mean": 3, "rms": 3, "std": 0,
+        "integral": 12, "t_min": 0, "t_max": 0, "changes": 0, "duty": 100,
+        "n": 4, "period": 4 / 3, "period_min": 1, "period_max": 2,
+    }
+    for hold in (True, False):
+        stats = range_stats(t, y, -math.inf, math.inf, hold=hold)
+        assert list(stats) == list(METRICS_BY_KEY)
+        assert stats == approx(expected)
+
+def test_metrics_ramp():
+    """
+    Unit-test for the metrics of a ramp from 0 to 1 drawn with lines
+
+    Step 0: Check the exact metrics of the ramp: Mean is 1/2, RMS is 1/√3
+        (not the trapezoidal estimate), Integral is T/2
+    Step 1: Check that more samples on the same line give the same metrics
+    Step 2: Check that a part of the ramp gets the interpolated values at its
+        ends
+    """
+    expected = {"min": 0, "max": 1, "p2p": 1, "mean": 0.5,
+                "rms": 1 / math.sqrt(3), "std": 1 / math.sqrt(12),
+                "integral": 1, "t_min": 0, "t_max": 2, "duty": 100}
+    t, y = arrays([0, 2], [0, 1])
+    assert range_stats(t, y, 0, 2, expected) == approx(expected)
+    t, y = arrays([0, 0.5, 1, 2], [0, 0.25, 0.5, 1])
+    assert range_stats(t, y, -10, 10, expected) == approx(expected)
+
+    stats = range_stats(t, y, 0.5, 1.5)
+    assert stats == approx({
+        "min": 0.25, "max": 0.75, "p2p": 0.5, "mean": 0.5,
+        "rms": math.sqrt(13 / 48), "std": 1 / math.sqrt(48),
+        "integral": 0.5, "t_min": 0.5, "t_max": 1.5, "changes": 1,
+        "duty": 100, "n": 2, "period": 0.5, "period_min": 0.5,
+        "period_max": 0.5,
+    })
+
+def test_metrics_step():
+    """
+    Unit-test for the metrics of a step with held values
+
+    Step 0: Check that each value is held until the next sample: the step
+        from 0 to 2 at 1 of the range of 3 has Mean 4/3, Duty 2/3
+    Step 1: Check that the same samples drawn with lines differ
+    Step 2: Check a range starting between samples: the held value at its
+        start is a node
+    """
+    t, y = arrays([0, 1, 3], [0, 2, 2])
+    stats = range_stats(t, y, 0, 3, hold=True)
+    assert stats == approx({
+        "min": 0, "max": 2, "p2p": 2, "mean": 4 / 3, "rms": math.sqrt(8 / 3),
+        "std": math.sqrt(8 / 3 - 16 / 9), "integral": 4, "t_min": 0,
+        "t_max": 1, "changes": 1, "duty": 200 / 3, "n": 3, "period": 1.5,
+        "period_min": 1, "period_max": 2,
+    })
+    stats = range_stats(t, y, 0, 3, ["mean", "integral", "duty"], False)
+    assert stats == approx({"mean": 5 / 3, "integral": 5, "duty": 100})
+
+    stats = range_stats(t, y, 0.5, 2, ["min", "mean", "integral", "duty"],
+                        hold=True)
+    assert stats == approx({"min": 0, "mean": 4 / 3, "integral": 2,
+                            "duty": 200 / 3})
+
+@pytest.mark.parametrize("hold, y, mean", [
+    (True, [0, 10, 10], 1.0),
+    (False, [0, 0, 10], 0.5),
+])
+def test_metrics_irregular_sampling(hold, y, mean):
+    """
+    Unit-test for the metrics of a signal sampled irregularly
+
+    Check that Mean is weighted by time: the last short interval of 1 of 10
+    weighs 1/10, while the mean of the samples would weigh it 1/3 or 2/3
+    """
+    t, y = arrays([0, 9, 10], y)
+    stats = range_stats(t, y, 0, 10, ["mean", "integral", "period"], hold)
+    assert stats == approx({"mean": mean, "integral": 10 * mean,
+                            "period": 5})
+    assert stats["mean"] != pytest.approx(float(np.mean(y)))
+
+def test_metrics_square_wave():
+    """
+    Unit-test for the states of a square wave of held values
+
+    Step 0: Check that Duty is 50 % and Changes is the number of switches
+    Step 1: Check that Changes counts the samples after the start of the range
+        compared with the previous samples, also before the range
+    Step 2: Check that a line between nodes is zero only if both of its ends
+        are zero
+    """
+    t, y = arrays(range(9), [0, 1, 0, 1, 0, 1, 0, 1, 0])
+    stats = range_stats(t, y, 0, 8, ["mean", "changes", "duty", "n"], True)
+    assert stats == approx({"mean": 0.5, "changes": 8, "duty": 50, "n": 9})
+
+    for x0, x1, changes in ((2, 5, 3), (2.5, 5, 3), (3, 3.5, 0),
+                            (2.5, 3, 1), (-5, 0, 0)):
+        assert range_stats(t, y, x0, x1, ["changes"], True) == \
+               {"changes": changes}, (x0, x1)
+    assert range_stats(t, y, 0, 8, ["changes"], False) == {"changes": 8}
+
+    t, y = arrays([0, 1, 2, 3], [0, 0, 1, 0])
+    assert range_stats(t, y, 0, 3, ["duty"], False) == \
+           approx({"duty": 200 / 3})
+    assert range_stats(t, y, 0, 3, ["duty"], True) == \
+           approx({"duty": 100 / 3})
+
+def test_metrics_frames():
+    """
+    Unit-test for the metrics of frames with a dropped frame
+
+    Step 0: Check N and the periods of all samples: the longest one is the
+        gap of the dropped frames
+    Step 1: Check that a range counts only the samples in it
+    Step 2: Check that a range with one sample has no periods
+    """
+    t, y = arrays([0, 1, 2, 5, 6], [0, 0, 0, 0, 0])
+    keys = ["n", "period", "period_min", "period_max"]
+    assert range_stats(t, y, -math.inf, math.inf, keys) == \
+           approx({"n": 5, "period": 1.5, "period_min": 1, "period_max": 3})
+    assert range_stats(t, y, 0.5, 5.5, keys) == \
+           approx({"n": 3, "period": 2, "period_min": 1, "period_max": 3})
+    assert range_stats(t, y, 2.5, 5.5, keys) == \
+           approx({"n": 1, "period": np.nan, "period_min": np.nan,
+                   "period_max": np.nan})
+
+def test_metrics_extremes():
+    """
+    Unit-test for the positions of the extremes
+
+    Step 0: Check that t(Min) and t(Max) are the first of the repeated
+        extremes
+    Step 1: Check that an end of the range may be the extreme: its value is
+        interpolated
+    """
+    t, y = arrays([0, 1, 2, 3, 4], [1, 5, 0, 5, 0])
+    assert range_stats(t, y, 0, 4, ["t_min", "t_max"], True) == \
+           {"t_min": 2.0, "t_max": 1.0}
+    assert range_stats(t, y, 0.5, 1.5, ["min", "max", "t_min", "t_max"],
+                       False) == {"min": 2.5, "max": 5.0, "t_min": 1.5,
+                                  "t_max": 1.0}
+
+@pytest.mark.parametrize("x0, x1", [
+    (31.0, 40.0), (-10.0, -1.0), (20.0, 10.0), (np.nan, np.nan)
+])
+def test_metrics_empty_range(x0, x1):
+    """
+    Unit-test for the metrics of an empty range
+
+    Check that the counts are 0 and the other metrics are NaN for a range
+    out of the signal, a reversed range and NaN ends
+    """
+    stats = range_stats(T, Y, x0, x1)
+    assert list(stats) == list(METRICS_BY_KEY)
+    for key, value in stats.items():
+        if key in COUNTS:
+            assert value == 0, key
+        else:
+            assert math.isnan(value), key
     stats = range_stats(np.empty(0), np.empty(0), -math.inf, math.inf)
-    assert all(np.isnan(value) for value in stats.values())
+    assert all(math.isnan(value) or key in COUNTS
+               for key, value in stats.items())
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_metrics_zero_length(hold):
+    """
+    Unit-test for the metrics of a range of zero length
+
+    Check that the metrics of the nodes and the counts are computed, while
+    the metrics over time are NaN
+    """
+    stats = range_stats(T, Y, 10.0, 10.0, hold=hold)
+    assert {key: stats[key] for key in AT_POINT} == {
+        "min": 3.0, "max": 3.0, "p2p": 0.0, "t_min": 10.0, "t_max": 10.0,
+        "changes": 0.0, "n": 1.0,
+    }
+    assert all(math.isnan(value) for key, value in stats.items()
+               if key not in AT_POINT)
 
 def test_range_stats_metrics():
     """
@@ -124,7 +356,10 @@ def test_range_stats_metrics():
     registry, unknown ones are ignored
     """
     assert range_stats(T, Y, 0.0, 30.0, ["rms", "unknown", "min"]) == {
-        "min": -1.0, "rms": pytest.approx(math.sqrt(39 / 4))
+        "min": -1.0,
+        "rms": pytest.approx(math.sqrt((2 * 2 + 2 * 3 + 3 * 3 +
+                                        3 * 3 + 3 * -1 + 1 +
+                                        1 + -1 * 5 + 5 * 5) / 9))
     }
     assert not range_stats(T, Y, 0.0, 30.0, [])
     assert list(range_stats(T, Y, 50.0, 60.0, ["max"])) == ["max"]
@@ -133,21 +368,43 @@ def test_metrics_registry():
     """
     Unit-test for the registry of metrics
 
-    Step 0: Check the ids, titles and the order of the metrics
-    Step 1: Check that Min and Max are values of samples which make sense for
-        a spectrum, while RMS is not
-    Step 2: Check that the metrics are found by ids and the default ones are
-        registered
+    Step 0: Check the ids, titles, kinds and groups of the metrics in the
+        order they are shown
+    Step 1: Check the metrics making sense for a spectrum and their titles
+    Step 2: Check that each metric has a definition, the metrics are found by
+        ids and the default ones are registered
     Step 3: Check that known_metrics() keeps the registered ids only in the
         order of the registry
     """
-    assert [(metric.key, metric.title) for metric in METRICS] == [
-        ("min", "Min"), ("max", "Max"), ("rms", "RMS")
+    assert [(metric.key, metric.title, metric.kind, metric.group)
+            for metric in METRICS] == [
+        ("min", "Min", MetricKind.VALUE, "Level"),
+        ("max", "Max", MetricKind.VALUE, "Level"),
+        ("p2p", "P-P", MetricKind.NUMBER, "Level"),
+        ("mean", "Mean", MetricKind.NUMBER, "Level"),
+        ("rms", "RMS", MetricKind.NUMBER, "Level"),
+        ("std", "Std", MetricKind.NUMBER, "Level"),
+        ("integral", "Integral", MetricKind.INTEGRAL, "Level"),
+        ("t_min", "t(Min)", MetricKind.X, "Extremes"),
+        ("t_max", "t(Max)", MetricKind.X, "Extremes"),
+        ("changes", "Changes", MetricKind.COUNT, "States"),
+        ("duty", "Duty", MetricKind.PERCENT, "States"),
+        ("n", "N", MetricKind.COUNT, "Frames"),
+        ("period", "Period", MetricKind.X, "Frames"),
+        ("period_min", "Period min", MetricKind.X, "Frames"),
+        ("period_max", "Period max", MetricKind.X, "Frames"),
     ]
-    assert [(metric.spectrum, metric.sample) for metric in METRICS] == [
-        (True, True), (True, True), (False, False)
-    ]
+    assert METRIC_GROUPS == ("Level", "Extremes", "States", "Frames")
+    assert MetricKind.VALUE == "value" and str(MetricKind.X) == "x"
+
+    assert [metric.label(True) for metric in METRICS if metric.spectrum] == \
+           ["Min", "Max", "P-P", "f(Min)", "f(Max)"]
+    assert METRICS_BY_KEY["t_min"].label(False) == "t(Min)"
+
+    assert all(metric.description for metric in METRICS)
     assert all(METRICS_BY_KEY[metric.key] is metric for metric in METRICS)
+    assert DEFAULT_METRICS == ("min", "max", "p2p", "mean", "rms")
     assert all(key in METRICS_BY_KEY for key in DEFAULT_METRICS)
-    assert known_metrics(["rms", "mean", "min", "rms"]) == ["min", "rms"]
+    assert known_metrics(["rms", "mean", "min", "rms", "x"]) == \
+           ["min", "mean", "rms"]
     assert not known_metrics([])

@@ -13,7 +13,7 @@
         },
         "panel": {
             "visible": true,
-            "metrics": ["min", "max", "rms"]
+            "metrics": ["min", "max", "p2p", "mean", "rms"]
         }
     },
     "simple_csv": {

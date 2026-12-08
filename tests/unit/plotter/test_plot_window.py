@@ -1,6 +1,8 @@
 """ Unit-tests for plot_window.py entities """
 
 import matplotlib as mpl
+from matplotlib.backend_bases import MouseButton, MouseEvent
+from matplotlib.image import imread
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,6 +11,7 @@ from PyQt6.QtWidgets import QFileDialog
 # modules under test
 from plotter import PlotWindow, SignalInfo, SignalPanel
 from plotter.plot_window import DRAWSTYLES, HIGHLIGHT_WIDTH, series_arrays
+from plotter.signal_panel import PANEL_WIDTH
 
 def enum_plot_set() -> list[list[pd.DataFrame]]:
     """
@@ -79,7 +82,7 @@ def test_plot_window(setup_plot_list, make_plot_window):
     assert pwin.splitter.widget(1) is pwin.panel
     assert not pwin.splitter.isCollapsible(0)
     assert not pwin.splitter.isCollapsible(1)
-    assert pwin.panel.sizeHint().width() == 300
+    assert pwin.panel.sizeHint().width() == PANEL_WIDTH
     assert not pwin.panel.isHidden()
 
     # pylint: disable-next=protected-access
@@ -370,3 +373,34 @@ def test_plot_window_save_highlight(make_plot_window, monkeypatch):
     with pytest.raises(OSError):
         pwin.save_figure("plot.png")
     assert is_highlighted()
+
+def test_plot_window_save_without_cursors(make_plot_window, tmp_path):
+    """
+    Unit-test for the cursors in the saved figure
+
+    Step 0: Instantiate a PlotWindow with red cursors and place both of them
+    Step 1: Save the figure into a PNG file and check that it has no red
+        pixels: the cursors are not saved
+    Step 2: Check that the cursors stay placed after saving
+    """
+    pwin = make_plot_window([[pd.DataFrame({"timestamp": [0, 10, 20],
+                                            "sig": [0, 0, 0]})]],
+                            cursor_color="red", cursor_width=1.0)
+    pwin.canvas.draw()
+    cursor = pwin.toolbar.cursor_tool
+    cursor.set_snap_points(np.array([5.0, 15.0]))
+    pwin.toolbar.cursor_tool.set_mouse_enabled(True)
+    ax = pwin.canvas.figure.axes[0]
+    for x, button in ((5.0, MouseButton.LEFT), (15.0, MouseButton.RIGHT)):
+        pos = ax.transData.transform((x, 0.0))
+        for name in ("button_press_event", "button_release_event"):
+            # pylint: disable-next=protected-access
+            MouseEvent(name, pwin.canvas, *pos, button=button)._process()
+    assert cursor.positions == (5.0, 15.0)
+
+    path = tmp_path / "plot.png"
+    pwin.save_figure(str(path))
+    image = imread(str(path))
+    red = (image[..., 0] > 0.8) & (image[..., 1] < 0.3) & (image[..., 2] < 0.3)
+    assert not red.any()
+    assert cursor.positions == (5.0, 15.0)

@@ -923,27 +923,29 @@ def test_main_window_panel_settings(opened_window, qtbot):
     opened_window._plot_items.select_all()
     opened_window.plot()
     assert [(call["panel_visible"], call["metrics"]) for call in plot_calls] \
-           == [(True, ["min", "max", "rms"])]
+           == [(True, ["min", "max", "p2p", "mean", "rms"])]
     assert not get_user_settings_path().exists()
 
     pwin = opened_window._plot_windows["Plot 1"]
     pwin.toolbar._actions["_panel"].trigger()
     assert pwin.panel.isHidden()
     assert opened_window._settings["plot"]["panel"] == {
-        "visible": False, "metrics": ["min", "max", "rms"]
+        "visible": False, "metrics": ["min", "max", "p2p", "mean", "rms"]
     }
     saved = json.loads(get_user_settings_path().read_text(encoding="utf-8"))
     assert saved["plot"]["panel"] == {"visible": False,
-                                      "metrics": ["min", "max", "rms"]}
+                                      "metrics": ["min", "max", "p2p", "mean",
+                                                  "rms"]}
 
     pwin.panel.metric_actions["rms"].trigger()
     saved = json.loads(get_user_settings_path().read_text(encoding="utf-8"))
     assert saved["plot"]["panel"] == {"visible": False,
-                                      "metrics": ["min", "max"]}
+                                      "metrics": ["min", "max", "p2p",
+                                                  "mean"]}
 
     opened_window.plot()
     assert (plot_calls[-1]["panel_visible"], plot_calls[-1]["metrics"]) == \
-           (False, ["min", "max"])
+           (False, ["min", "max", "p2p", "mean"])
     assert opened_window._plot_windows["Plot 2"].panel.isHidden()
 
 def test_main_window_settings_without_panel(qtbot):
@@ -971,7 +973,7 @@ def test_main_window_settings_without_panel(qtbot):
     qtbot.addWidget(window)
     # pylint: disable=protected-access
     assert window._settings["plot"]["panel"] == {
-        "visible": True, "metrics": ["min", "max", "rms"]
+        "visible": True, "metrics": ["min", "max", "p2p", "mean", "rms"]
     }
     assert window._settings["plot"]["linewidth"] == 2.0
 

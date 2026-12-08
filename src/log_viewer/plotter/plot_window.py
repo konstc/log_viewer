@@ -1,5 +1,6 @@
 """ Plot window module """
 
+import math
 from typing import Literal
 
 import matplotlib.pyplot as plt
@@ -176,6 +177,7 @@ class PlotWindow(QWidget):
                                       cursor_style=cursor_style,
                                       cursor_width=cursor_width,
                                       cursor_color=cursor_color,
+                                      x_bounds=self.__x_bounds(),
                                       panel_visible=panel_visible,
                                       save_figure=self.save_figure,
                                       parent=self)
@@ -213,7 +215,7 @@ class PlotWindow(QWidget):
         Saves the figure into the file 'path' with the legends of the
         signals. The window shows no legends: the panel shows which line is
         which signal, but the saved figure has no panel. The selected signal
-        is not highlighted in the saved figure
+        is not highlighted in the saved figure. The cursors are not saved
         """
         # Before the legends: they copy the widths of the lines
         self.__show_highlight(False)
@@ -226,7 +228,7 @@ class PlotWindow(QWidget):
                     legend.remove()
             self.__show_highlight(True)
             # Saving changes the layout for the legends and the background of
-            # the cursor
+            # the cursors
             self.canvas.draw_idle()
 
     def __add_legend(self, ax):
@@ -287,9 +289,21 @@ class PlotWindow(QWidget):
                                for plot in plots])
         return signals
 
+    def __x_bounds(self) -> tuple[float, float]:
+        """
+        Gets the range of the data on the X axis: from the first sample to
+        the last one of all signals
+        """
+        signals = [signal for signal in self.signals if signal.t.size]
+        if not signals:
+            return -math.inf, math.inf
+        return (min(float(signal.t[0]) for signal in signals),
+                max(float(signal.t[-1]) for signal in signals))
+
     def __snap_points(self) -> np.ndarray:
         """
-        Gets the sample times of the selected signal: the cursor snaps to them
+        Gets the sample times of the selected signal: the cursors snap to
+        them
         """
         if self.panel.selected is None:
             return np.empty(0)
@@ -300,7 +314,7 @@ class PlotWindow(QWidget):
         Connects the panel with the toolbar and the canvas and shows the
         selected signal on the plot
         """
-        self.toolbar.cursor_moved.connect(self.panel.set_cursor)
+        self.toolbar.cursors_changed.connect(self.panel.set_cursors)
         self.toolbar.panel_toggled.connect(self.__panel_toggled)
         self.panel.selection_changed.connect(self.__signal_selected)
         self.panel.metrics_changed.connect(self.__emit_panel_settings)
@@ -339,7 +353,7 @@ class PlotWindow(QWidget):
     @pyqtSlot(int)
     def __signal_selected(self, index: int) -> None:
         """
-        Highlights the selected signal 'index' and snaps the cursor to its
+        Highlights the selected signal 'index' and snaps the cursors to its
         samples
 
         Slot for processing "selection_changed" signal from self.panel
