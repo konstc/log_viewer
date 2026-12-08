@@ -66,6 +66,16 @@ def grab_limit(pwin: PlotWindow) -> float:
     """
     return GRAB_DISTANCE * pwin.canvas.device_pixel_ratio
 
+def pixels_between(pwin: PlotWindow, x0: float, x1: float) -> float:
+    """
+    Gets the distance in figure pixels between the positions 'x0' and 'x1'
+    on the X axis of the drawn 'pwin'
+    """
+    pwin.canvas.draw()
+    ax = pwin.canvas.figure.axes[0]
+    pixels = ax.transData.transform([(x0, 0.0), (x1, 0.0)])[:, 0]
+    return abs(pixels[1] - pixels[0])
+
 def test_cursor_snaps_to_selected(make_plot_window):
     """
     Unit-test for snapping the cursor to the samples of the selected signal
@@ -75,8 +85,8 @@ def test_cursor_snaps_to_selected(make_plot_window):
     Step 1: Place the cursor near 13 and check that it snaps to the nearest
         sample of the slow signal selected by default
     Step 2: Select the fast signal and check that the cursor stays in place
-    Step 3: Place the cursor near 13 again and check that it snaps to the
-        nearest sample of the fast signal
+    Step 3: Place the cursor near 13 again (too far from its line to grab
+        it) and check that it snaps to the nearest sample of the fast signal
     """
     pwin = make_plot_window(cursor_plot_set())
     cursor = enable_cursor(pwin)
@@ -94,6 +104,7 @@ def test_cursor_snaps_to_selected(make_plot_window):
     assert cursor.positions[0] == 10.0
     assert readings(pwin) == ("10", "2.5", ["1", "2.5"])
 
+    assert pixels_between(pwin, 10.0, 13.0) > grab_limit(pwin)
     drag_cursor(pwin, [13.0])
     assert cursor.positions[0] == 12.0
     assert readings(pwin) == ("12", "3", ["1.2", "3"])
@@ -295,6 +306,8 @@ def test_cursor_grab(make_plot_window):
     assert cursor.active_cursor == 1
     assert cursor.positions == (10.0, 20.0)
 
+    # Not near a line, but nearer to the sample at 20 than to the next one
+    assert pixels_between(pwin, 20.0, 25.0) > 1.4 * limit
     mouse_event(pwin, "button_press_event", 20.0, offset_px=1.4 * limit)
     mouse_event(pwin, "button_release_event", 20.0)
     assert cursor.positions == (20.0, 20.0)
