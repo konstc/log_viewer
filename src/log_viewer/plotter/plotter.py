@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 import enum
+import logging
 import os
 import tempfile
 from typing import Literal
@@ -12,8 +13,9 @@ import numpy
 import pandas as pd
 
 from .exceptions import PlotterInitError, PlotterPlotError
-from .plot_window import PlotWindow
+from .plot_window import PlotWindow, series_arrays
 from .signal_info import SignalInfo
+from .spectrum import SpectrumOptions, amplitude_spectrum, describe
 
 class LogOpenProgress(enum.Enum):
     """
@@ -86,6 +88,38 @@ class BasePlotter(ABC):
         """
         return self._df.filter([self._timestamp, var]).dropna(subset=var)
 
+    def _frequency_column(self) -> str:
+        """
+        Gets the name of the frequency column of spectra, the label of their X
+        axis: in Hz if the timestamps are in seconds, in 1/unit of the
+        timestamps otherwise
+        """
+        return "Frequency, Hz" if self.TIME_UNIT == "s" else "Frequency"
+
+    def _spectrum(self,
+                  var: str,
+                  hold: bool,
+                  options: SpectrumOptions) -> tuple[pd.DataFrame, SignalInfo]:
+        """
+        Gets the amplitude spectrum of the plot var 'var' with 'options' as a
+        DataFrame with the frequency and 'var' columns and its metadata: the
+        unit of the amplitude ("dB" for the dB scale) and the comment of the
+        signal followed by the description of the spectrum. Irregular samples
+        are resampled with 'hold'. Raises ValueError if the spectrum cannot be
+        computed: less than two samples or zero duration
+        """
+        t, y = series_arrays(self._get_series(var))
+        freqs, values, info = amplitude_spectrum(t, y, hold, options)
+        signal = self.signal_info(var)
+        description = describe(info, signal.unit, self.TIME_UNIT)
+        # The value table does not apply to amplitudes
+        return pd.DataFrame({self._frequency_column(): freqs, var: values}), \
+            SignalInfo(
+                unit="dB" if options.scale == "db" else signal.unit,
+                comment=f"{signal.comment}\n{description}" if signal.comment
+                        else description
+            )
+
     # pylint: disable-next=too-many-locals,too-many-arguments,too-many-positional-arguments
     def plot(self,
              vars_set: list[list[str]],
@@ -99,53 +133,61 @@ class BasePlotter(ABC):
              cursor_color: str = "red",
              drawstyle: Literal["auto", "steps", "lines"] = "auto",
              panel_visible: bool = True,
-             metrics: list[str] | None = None
+             metrics: list[str] | None = None,
+             spectrum_options: SpectrumOptions | None = None
              ) -> PlotWindow:
         """
         Performs plotting
 
+        :param spectrum: Amplitude spectra of the signals are plotted. Signals
+            without a spectrum (less than two samples or zero duration) are
+            skipped
         :param drawstyle: "steps", "lines" or "auto" for DEFAULT_DRAWSTYLE of
-            the plotter. Spectrum is always drawn with lines.
+            the plotter. Spectrum is always drawn with lines, but irregularly
+            sampled signals are resampled for it as their curves of this
+            drawstyle: the values are held with "steps" and interpolated with
+            "lines"
         :param panel_visible: The signal panel of the window is shown
         :param metrics: Ids of the metrics shown in the statistics of the
             panel, the default ones if None
+        :param spectrum_options: Options of the spectrum, the default ones if
+            None
         """
         if not self._opened:
             raise PlotterPlotError
 
-        if spectrum:
-            drawstyle = "lines"
-        elif drawstyle == "auto":
+        if drawstyle == "auto":
             drawstyle = self.DEFAULT_DRAWSTYLE
+        hold = drawstyle == "steps"
+        options = spectrum_options or SpectrumOptions()
 
-        # Units and value tables do not apply to spectra
-        signal_info = {} if spectrum else {
-            var: self.signal_info(var) for pvars in vars_set for var in pvars
-        }
-
+        signal_info = {}
         plot_set = []
         for pvars in vars_set:
             if not any(x in self.plot_vars for x in pvars):
                 raise PlotterPlotError
             plots = []
-            if spectrum:
-                for var in pvars:
-                    fft_df = pd.DataFrame()
-                    df = self._get_series(var)
-                    sig_len = df[self._timestamp].size
-                    fft_df["freqs"] = numpy.fft.rfftfreq(sig_len)
-                    fft_df[var] = numpy.fft.rfft(df[var].values)
-                    fft_df[var] = fft_df[var].apply(numpy.abs)
-                    plots.append(fft_df)
-            else:
-                for var in pvars:
+            for var in pvars:
+                if not spectrum:
                     plots.append(self._get_series(var))
+                    signal_info[var] = self.signal_info(var)
+                    continue
+                try:
+                    frame, signal_info[var] = self._spectrum(var, hold,
+                                                             options)
+                except ValueError as err:
+                    logging.warning("Spectrum of %s is skipped: %s", var, err)
+                    continue
+                plots.append(frame)
             if plots:
                 plot_set.append(plots)
+        if not plot_set:
+            raise PlotterPlotError
 
         return PlotWindow(
             plot_set=plot_set,
-            title="Plot: " + str(vars_set),
+            # A spectrum does not replace the plot of the same signals
+            title=("Spectrum: " if spectrum else "Plot: ") + str(vars_set),
             cursor_style=cursor_style,
             cursor_width=cursor_width,
             cursor_color=cursor_color,
@@ -153,10 +195,9 @@ class BasePlotter(ABC):
             linestyle=linestyle,
             linewidth=linewidth,
             marker=marker,
-            drawstyle=drawstyle,
+            drawstyle="lines" if spectrum else drawstyle,
             signal_info=signal_info,
-            # The X axis of a spectrum is a frequency
-            time_unit=None if spectrum else self.TIME_UNIT,
+            time_unit=self.TIME_UNIT,
             spectrum=spectrum,
             panel_visible=panel_visible,
             metrics=metrics

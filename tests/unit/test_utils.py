@@ -117,6 +117,47 @@ def test_load_settings_without_drawstyle():
     assert loaded["plot"]["linewidth"] == 2.0
     validate(loaded, APP_SETTINGS_SCHEMA)
 
+def test_load_settings_without_spectrum():
+    """
+    Unit-test for load_settings with the user settings saved by a version
+    without the spectrum settings
+
+    Step 0: Save the shipped default settings without "plot"."spectrum" and
+        with a changed line width as the user settings
+    Step 1: Check that such settings are rejected by the schema as is
+    Step 2: Check that the loaded settings get the default spectrum settings,
+        keep the user's line width and pass the schema validation
+    Step 3: Save the spectrum settings with the scale only and check that the
+        other spectrum settings get their default values
+    Step 4: Check that an unknown window is rejected by the schema
+    """
+    with open(get_default_settings_path(), "r",
+              encoding="utf-8") as settings_file:
+        old_settings = json.load(settings_file)
+    del old_settings["plot"]["spectrum"]
+    old_settings["plot"]["linewidth"] = 2.0
+    save_settings(old_settings)
+
+    with pytest.raises(ValidationError):
+        validate(old_settings, APP_SETTINGS_SCHEMA)
+
+    loaded = load_settings()
+    assert loaded["plot"]["spectrum"] == {"window": "hann", "scale": "linear",
+                                          "detrend": True}
+    assert loaded["plot"]["linewidth"] == 2.0
+    validate(loaded, APP_SETTINGS_SCHEMA)
+
+    old_settings["plot"]["spectrum"] = {"scale": "db"}
+    save_settings(old_settings)
+    loaded = load_settings()
+    assert loaded["plot"]["spectrum"] == {"window": "hann", "scale": "db",
+                                          "detrend": True}
+    validate(loaded, APP_SETTINGS_SCHEMA)
+
+    loaded["plot"]["spectrum"]["window"] = "kaiser"
+    with pytest.raises(ValidationError):
+        validate(loaded, APP_SETTINGS_SCHEMA)
+
 def test_get_cache_path(tmp_path, monkeypatch):
     """
     Unit-test for get_cache_path function

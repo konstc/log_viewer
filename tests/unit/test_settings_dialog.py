@@ -2,8 +2,12 @@
 
 import pytest
 
+from plotter.spectrum import WINDOWS
+from settings_schema import APP_SETTINGS_SCHEMA
+
 # modules under test
-from settings_dialog import SettingsDialog
+from settings_dialog import SPECTRUM_SCALES, SPECTRUM_WINDOWS, \
+                            SettingsDialog, SpectrumSettings
 
 # pylint: disable-next=unused-argument
 def test_settings_dialog_init(setup_settings_data, qtbot):
@@ -165,3 +169,95 @@ def test_settings_dialog_drawstyle(setup_settings_data, drawstyle, qtbot):
         settings._ui.drawStyleSelectorBox.setCurrentText(selected)
         settings.save_settings()
         assert settings.get_settings().appearance.drawstyle == selected
+
+# pylint: disable-next=unused-argument
+def test_settings_dialog_spectrum_defaults(setup_settings_data, qtbot):
+    """
+    Unit-tests for the spectrum settings of SettingsDialog
+
+    Step 0: Instantiate a SettingsDialog object with settings without the
+        spectrum settings
+    Step 1: Check that the "Spectrum" tab is the last one, it is enabled and
+        shows the default settings: Hann, Linear, mean removed
+    Step 2: Call SettingsDialog.save_settings() and check that the default
+        settings are kept
+    """
+    settings = SettingsDialog(setup_settings_data)
+    # pylint: disable=protected-access
+    tabs = settings._ui.tabWidget
+    assert tabs.tabText(tabs.count() - 1) == "Spectrum"
+    assert tabs.isTabEnabled(tabs.count() - 1)
+    assert settings._ui.spectrumWindowSelectorBox.currentText() == "Hann"
+    assert settings._ui.spectrumScaleSelectorBox.currentText() == "Linear"
+    assert settings._ui.spectrumDetrendBox.isChecked()
+
+    settings.save_settings()
+    assert settings.get_settings().spectrum == SpectrumSettings("hann",
+                                                                "linear", True)
+
+@pytest.mark.parametrize("window, window_text", [
+    ("rect", "Rectangular"),
+    ("hann", "Hann"),
+    ("hamming", "Hamming"),
+    ("blackman", "Blackman"),
+    ("flattop", "Flat top"),
+])
+@pytest.mark.parametrize("scale, scale_text", [("linear", "Linear"),
+                                               ("db", "dB")])
+@pytest.mark.parametrize("detrend", [True, False])
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments,unused-argument
+def test_settings_dialog_spectrum(setup_settings_data, qtbot, window,
+                                  window_text, scale, scale_text, detrend):
+    """
+    Unit-tests for the spectrum settings of SettingsDialog
+
+    Step 0: Instantiate a SettingsDialog object with the spectrum settings
+    Step 1: Check that the tab shows them
+    Step 2: Change them in the tab, call SettingsDialog.save_settings() and
+        check that the changed settings are saved
+    Step 3: Select the shown settings back and check that they are saved
+    """
+    setup_settings_data.spectrum = SpectrumSettings(window, scale, detrend)
+    settings = SettingsDialog(setup_settings_data)
+    # pylint: disable=protected-access
+    ui = settings._ui
+    assert ui.spectrumWindowSelectorBox.currentText() == window_text
+    assert ui.spectrumScaleSelectorBox.currentText() == scale_text
+    assert ui.spectrumDetrendBox.isChecked() == detrend
+
+    ui.spectrumWindowSelectorBox.setCurrentText("Flat top")
+    ui.spectrumScaleSelectorBox.setCurrentText("dB")
+    ui.spectrumDetrendBox.setChecked(not detrend)
+    settings.save_settings()
+    assert settings.get_settings().spectrum == SpectrumSettings(
+        "flattop", "db", not detrend
+    )
+
+    ui.spectrumWindowSelectorBox.setCurrentText(window_text)
+    ui.spectrumScaleSelectorBox.setCurrentText(scale_text)
+    ui.spectrumDetrendBox.setChecked(detrend)
+    settings.save_settings()
+    assert settings.get_settings().spectrum == SpectrumSettings(
+        window, scale, detrend
+    )
+
+# pylint: disable-next=unused-argument
+def test_settings_dialog_spectrum_items(setup_settings_data, qtbot):
+    """
+    Unit-tests for the items of the spectrum settings of SettingsDialog
+
+    Check that the selectors offer all windows of the spectrum module and
+    all scales and windows of the settings schema, in the order of the values
+    of the settings
+    """
+    settings = SettingsDialog(setup_settings_data)
+    # pylint: disable=protected-access
+    spectrum_schema = APP_SETTINGS_SCHEMA["properties"]["plot"][
+        "properties"]["spectrum"]["properties"]
+    assert list(SPECTRUM_WINDOWS) == list(WINDOWS)
+    assert list(SPECTRUM_WINDOWS) == spectrum_schema["window"]["enum"]
+    assert list(SPECTRUM_SCALES) == spectrum_schema["scale"]["enum"]
+    assert settings._ui.spectrumWindowSelectorBox.count() == \
+           len(SPECTRUM_WINDOWS)
+    assert settings._ui.spectrumScaleSelectorBox.count() == \
+           len(SPECTRUM_SCALES)

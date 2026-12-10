@@ -707,8 +707,10 @@ class MainWindow(QMainWindow):
         """
         from settings_dialog import CursorSettings, AppearanceSettings, \
                                     SettingsData, SettingsDialog, \
-                                    SimpleCsvSettings, J1939DumpSettings
+                                    SimpleCsvSettings, J1939DumpSettings, \
+                                    SpectrumSettings
 
+        spectrum = self._settings["plot"]["spectrum"]
         dialog = SettingsDialog(
             SettingsData(
                 self._settings["mode"],
@@ -733,6 +735,11 @@ class MainWindow(QMainWindow):
                     self._settings["j1939_dump"]["asc_base"],
                     self._settings["j1939_dump"]["asc_rel_timestamp"],
                     self._settings["j1939_dump"]["db"]
+                ),
+                SpectrumSettings(
+                    spectrum["window"],
+                    spectrum["scale"],
+                    spectrum["detrend"]
                 )
             )
         )
@@ -760,6 +767,11 @@ class MainWindow(QMainWindow):
             self._settings["j1939_dump"]["asc_rel_timestamp"] = \
                                                    ret.j1939_dump.rel_timestamp
             self._settings["j1939_dump"]["db"] = ret.j1939_dump.databases
+            self._settings["plot"]["spectrum"] = {
+                "window": ret.spectrum.window,
+                "scale": ret.spectrum.scale,
+                "detrend": ret.spectrum.detrend,
+            }
             self.__settings_changed(mode_changed)
 
     @pyqtSlot()
@@ -767,12 +779,13 @@ class MainWindow(QMainWindow):
         """
         Plots selected items
         """
-        from plotter import PlotterPlotError
+        from plotter import PlotterPlotError, SpectrumOptions
 
         vars_set = self._plot_items.selected_plots(self._ui.toolBar.plot_mode)
         spectrum = self._ui.actionSpectrum.isChecked()
         logging.info("Trying to plot: %s", str(vars_set))
         marker = "x" if self._settings["plot"]["marker"] else "none"
+        spectrum_settings = self._settings["plot"]["spectrum"]
 
         if vars_set:
             try:
@@ -788,7 +801,12 @@ class MainWindow(QMainWindow):
                     cursor_color=self._settings["plot"]["cursor"]["color"],
                     drawstyle=self._settings["plot"]["drawstyle"],
                     panel_visible=self._settings["plot"]["panel"]["visible"],
-                    metrics=self._settings["plot"]["panel"]["metrics"]
+                    metrics=self._settings["plot"]["panel"]["metrics"],
+                    spectrum_options=SpectrumOptions(
+                        window=spectrum_settings["window"],
+                        scale=spectrum_settings["scale"],
+                        detrend=spectrum_settings["detrend"]
+                    )
                 )
                 title = pwin.windowTitle()
 

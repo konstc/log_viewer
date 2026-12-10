@@ -5,8 +5,8 @@ import pytest
 
 # modules under test
 from plotter import SignalInfo, format_frequency, format_number, \
-                    format_signed, format_signed_time, format_time, \
-                    format_value, short_names
+                    format_signed, format_signed_time, format_signed_x, \
+                    format_time, format_value, format_x, short_names
 
 CHOICES = {0: "Off", 1: "On", 3: "Error"}
 
@@ -163,6 +163,46 @@ def test_format_frequency(value, expected):
     rounding): Hz, kHz or MHz
     """
     assert format_frequency(value) == expected
+
+@pytest.mark.parametrize("value, unit, expected", [
+    (0.0125, "s",  "12.500 ms"),
+    (2.0,    "s",  "2.000000 s"),
+    (0.25,   "Hz", "0.25 Hz"),
+    (1500.0, "Hz", "1.5 kHz"),
+    (0.0,    "Hz", "0 Hz"),
+    (np.nan, "Hz", "N/A"),
+    (0.25,   None, "0.25"),
+    (1500.0, None, "1500"),
+])
+def test_format_x(value, unit, expected):
+    """
+    Unit-test for format_x() function
+
+    Check that positions on the X axis are formatted by format_time() for
+    seconds, by format_frequency() for hertz and by format_number() for an
+    unknown unit
+    """
+    assert format_x(value, unit) == expected
+
+@pytest.mark.parametrize("value, unit, expected", [
+    (0.0125,  "s",  "+12.500 ms"),
+    (-0.0125, "s",  "-12.500 ms"),
+    (0.125,   "Hz", "+0.125 Hz"),
+    (-1500.0, "Hz", "-1.5 kHz"),
+    (1e6,     "Hz", "+1 MHz"),
+    (0.0,     "Hz", "0 Hz"),
+    (np.nan,  "Hz", "N/A"),
+    (1000.0,  None, "+1000"),
+    (-3.0,    None, "-3"),
+])
+def test_format_signed_x(value, unit, expected):
+    """
+    Unit-test for format_signed_x() function
+
+    Check that differences of positions on the X axis are formatted by
+    format_x() with "+" for positive values which are not shown as zero
+    """
+    assert format_signed_x(value, unit) == expected
 
 def test_short_names_j1939():
     """

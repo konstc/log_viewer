@@ -144,6 +144,24 @@ def format_frequency(value: float) -> str:
         idx += 1
     return f"{text} {name}"
 
+def format_x(value: float, unit: str | None) -> str:
+    """
+    Formats the position 'value' on the X axis measured in 'unit': a time in
+    seconds ("s") by format_time(), a frequency in hertz ("Hz") by
+    format_frequency(), other values by format_number() without a unit
+    """
+    if unit == "Hz":
+        return format_frequency(value)
+    return format_time(value, unit)
+
+def format_signed_x(value: float, unit: str | None) -> str:
+    """
+    Formats the difference 'value' of positions on the X axis measured in
+    'unit' by format_x() with "+" for a positive value, e.g. "+12.500 ms" or
+    "+1.5 kHz"
+    """
+    return _with_sign(format_x(value, unit), value)
+
 def format_value(value: float, info: SignalInfo) -> str:
     """
     Formats the signal 'value' as text: "N/A" for NaN, "<value> (<name>)"

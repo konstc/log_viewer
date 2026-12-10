@@ -19,8 +19,8 @@ from signal_text import signal_tooltip
 from .panel_widgets import SAMPLE_SIZE, SECONDARY, CursorRow, SectionHeader, \
                            SignalTree, line_pixmap, secondary_label, set_bold
 from .signal_info import SignalInfo, format_frequency, format_number, \
-                         format_signed, format_signed_time, format_time, \
-                         format_value, short_names
+                         format_signed, format_signed_x, format_value, \
+                         format_x, short_names
 from .signal_stats import DEFAULT_METRICS, METRIC_GROUPS, METRICS, Metric, \
                           MetricKind, known_metrics, range_stats, value_at
 from .toolbar.cursor import C1, C2, second_cursor_style
@@ -78,7 +78,8 @@ class PanelOptions:
 
     :param hold: Values between samples are held ("steps" drawstyle),
         otherwise linearly interpolated. Spectra are always interpolated
-    :param time_unit: Unit of the X axis ("s" or None if it is unknown)
+    :param time_unit: Unit of the time of the signals ("s" or None if it is
+        unknown). The X axis of spectra is in Hz if the time is in seconds
     :param spectrum: Signals are spectra: the X axis is a frequency
     :param metrics: Ids of the shown metrics of the statistics
     :param cursor_color: Matplotlib color of the cursor lines
@@ -93,6 +94,16 @@ class PanelOptions:
     cursor_color: str = "red"
     cursor_style: str = "dashed"
     cursor_width: float = 0.5
+
+def _x_unit(options: PanelOptions) -> str | None:
+    """
+    Gets the unit of the X axis of the panel with 'options': the time unit
+    for signals over time, "Hz" for spectra of signals over seconds, None if
+    it is unknown
+    """
+    if not options.spectrum:
+        return options.time_unit
+    return "Hz" if options.time_unit == "s" else None
 
 def _with_unit(text: str, value: float, unit: str | None) -> str:
     """
@@ -114,8 +125,8 @@ def metric_text(metric: Metric,
                 x_unit: str | None) -> str:
     """
     Gets the text of the 'value' of 'metric' of a signal with metadata 'info'
-    by the kind of the metric. 'x_unit' is the unit of the X axis ("s" or
-    None if it is unknown)
+    by the kind of the metric. 'x_unit' is the unit of the X axis ("s", "Hz"
+    or None if it is unknown)
     """
     kind = metric.kind
     if kind == MetricKind.VALUE:
@@ -123,7 +134,7 @@ def metric_text(metric: Metric,
     if math.isnan(value):
         return format_number(value)
     if kind == MetricKind.X:
-        return format_time(value, x_unit)
+        return format_x(value, x_unit)
     if kind == MetricKind.COUNT:
         return str(int(value))
     unit = None
@@ -159,8 +170,7 @@ class SignalPanel(QWidget):
 
         self._signals = signals
         self._options = options or PanelOptions()
-        self._x_unit = None if self._options.spectrum else \
-                       self._options.time_unit
+        self._x_unit = _x_unit(self._options)
         # Spectra are drawn with lines
         self._hold = self._options.hold and not self._options.spectrum
         self._metrics = known_metrics(self._options.metrics)
@@ -778,7 +788,7 @@ class SignalPanel(QWidget):
                 row.x.setText(NO_VALUE)
                 row.y.setText(NO_VALUE)
                 continue
-            row.x.setText(format_time(pos, self._x_unit))
+            row.x.setText(format_x(pos, self._x_unit))
             row.y.setText(NO_VALUE if signal is None else
                           _value_text(value, signal.info))
         if both:
@@ -795,7 +805,7 @@ class SignalPanel(QWidget):
         frequency 1/|dt| and the rate dy/dt
         """
         delta, rate = self.cursor_rows["delta"], self.cursor_rows["rate"]
-        delta.x.setText(format_signed_time(dt, self._x_unit))
+        delta.x.setText(format_signed_x(dt, self._x_unit))
         delta.y.setText(NO_VALUE if signal is None else
                         _with_unit(format_signed(dy), dy, signal.info.unit))
         if self._options.spectrum:

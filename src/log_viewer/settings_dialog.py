@@ -1,6 +1,6 @@
 """ Log viewer's settings dialog window module """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import locale
 from pathlib import Path
 
@@ -10,6 +10,18 @@ from PyQt6.QtCore import QRegularExpression, pyqtSlot
 from PyQt6.QtWidgets import QDialog, QFileDialog, QLineEdit, QTableWidgetItem
 
 from generated_ui import Ui_SettingsDialog
+
+# Values of the spectrum settings in the order of the items of their
+# selectors in the dialog
+SPECTRUM_WINDOWS = ("rect", "hann", "hamming", "blackman", "flattop")
+SPECTRUM_SCALES = ("linear", "db")
+
+def _item_index(values: tuple[str, ...], value: str, default: str) -> int:
+    """
+    Gets the index of the item of 'value' in a selector of 'values', the
+    index of 'default' for an unknown value
+    """
+    return values.index(value if value in values else default)
 
 @dataclass
 class CursorSettings:
@@ -43,12 +55,20 @@ class J1939DumpSettings:
     databases: list = None
 
 @dataclass
+class SpectrumSettings:
+    """ Amplitude spectrum settings """
+    window: str = "hann"
+    scale: str = "linear"
+    detrend: bool = True
+
+@dataclass
 class SettingsData:
     """ All settings to save/export """
     mode: str
     appearance: AppearanceSettings
     simple_csv: SimpleCsvSettings
     j1939_dump: J1939DumpSettings
+    spectrum: SpectrumSettings = field(default_factory=SpectrumSettings)
 
 class SettingsDialog(QDialog):
     """
@@ -170,6 +190,18 @@ class SettingsDialog(QDialog):
         )
         self._ui.databaseList.addItems(
             self._settings.j1939_dump.databases
+        )
+
+        # Spectrum tab ------------------------------------
+
+        self._ui.spectrumWindowSelectorBox.setCurrentIndex(_item_index(
+            SPECTRUM_WINDOWS, self._settings.spectrum.window, "hann"
+        ))
+        self._ui.spectrumScaleSelectorBox.setCurrentIndex(_item_index(
+            SPECTRUM_SCALES, self._settings.spectrum.scale, "linear"
+        ))
+        self._ui.spectrumDetrendBox.setChecked(
+            self._settings.spectrum.detrend
         )
 
         # Slots configuration -----------------------------
@@ -312,6 +344,14 @@ class SettingsDialog(QDialog):
                 self._ui.databaseList.count()
             )
         ]
+        self._settings.spectrum.window = SPECTRUM_WINDOWS[
+            self._ui.spectrumWindowSelectorBox.currentIndex()
+        ]
+        self._settings.spectrum.scale = SPECTRUM_SCALES[
+            self._ui.spectrumScaleSelectorBox.currentIndex()
+        ]
+        self._settings.spectrum.detrend = \
+                                        self._ui.spectrumDetrendBox.isChecked()
 
     def get_settings(self) -> SettingsData:
         """
