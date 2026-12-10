@@ -25,11 +25,13 @@
         "delimiter": ";",
         "timestamp": "timestamp",
         "timestamp_unit": "none",
-        "scales": {}
+        "scales": {},
+        "computed": []
     },
     "j1939_dump": {
         "asc_base": "hex",
         "asc_rel_timestamp": true,
-        "db": []
+        "db": [],
+        "computed": []
     }
 }

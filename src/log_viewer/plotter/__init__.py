@@ -8,6 +8,11 @@ matplotlib.use("qtagg")
 
 from .exceptions import PlotterInvalidData, PlotterInitError, \
                         PlotterPlotError
+from .expression import FUNCTIONS, Expression, ExpressionError, Function, \
+                        evaluate, parse
+from .computed import NAME_PATTERN, ComputedChannel, NameIndex, Resolution, \
+                      computed_channels, computed_settings, is_valid_name, \
+                      resolve
 from .plotter import BasePlotter, LogOpenProgress, SimpleCsvPlotter, \
                      J1939DumpPlotter
 from .signal_info import SignalInfo, format_frequency, format_number, \

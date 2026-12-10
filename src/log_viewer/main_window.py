@@ -526,7 +526,7 @@ class MainWindow(QMainWindow):
         if self._file:
             from import_dialog import ImportDialog
             from plotter import SimpleCsvPlotter, J1939DumpPlotter, \
-                                PlotterInitError
+                                PlotterInitError, computed_channels
 
             if self._settings["mode"] == "simple_csv":
                 try:
@@ -561,6 +561,12 @@ class MainWindow(QMainWindow):
                 except PlotterInitError as err:
                     logging.error(err, exc_info=True)
                     QMessageBox.critical(None, "Critical error", str(err))
+
+            # Computed channels are kept separately for each mode
+            if self._plotter is not None and self._plotter.is_opened:
+                self._plotter.set_computed(computed_channels(
+                    self._settings[self._settings["mode"]]["computed"]
+                ))
 
     def __save_settings(self) -> None:
         """
