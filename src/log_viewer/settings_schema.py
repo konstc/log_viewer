@@ -54,6 +54,8 @@ APP_SETTINGS_SCHEMA = {
             "properties": {
                 "delimiter": {"type": "string"},
                 "timestamp": {"type": "string"},
+                # Unit of the timestamp column, "none" if it is unknown
+                "timestamp_unit": {"enum": ["none", "s", "ms", "us", "ns"]},
                 "scales": {
                     "type": "object",
                     "patternProperties": {
@@ -61,7 +63,7 @@ APP_SETTINGS_SCHEMA = {
                     }
                 }
             },
-            "required": ["delimiter", "timestamp", "scales"]
+            "required": ["delimiter", "timestamp", "timestamp_unit", "scales"]
         },
         "j1939_dump": {
             "type": "object",

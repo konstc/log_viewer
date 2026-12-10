@@ -534,7 +534,8 @@ class MainWindow(QMainWindow):
                         self._file,
                         self._settings["simple_csv"]["delimiter"],
                         self._settings["simple_csv"]["timestamp"],
-                        self._settings["simple_csv"]["scales"]
+                        self._settings["simple_csv"]["scales"],
+                        self._settings["simple_csv"]["timestamp_unit"]
                     )
                     self._plotter.open()
                     self._ready = True
@@ -568,14 +569,20 @@ class MainWindow(QMainWindow):
         save_settings(self._settings)
         logging.info("Changed application configuration")
 
-    def __settings_changed(self, mode_changed: bool) -> None:
+    def __settings_changed(self,
+                           mode_changed: bool,
+                           reopen: bool = False) -> None:
         """
         Saves the changed application settings and updates the window. If the
-        mode is changed, the file opened in the previous mode is closed
+        mode is changed, the file opened in the previous mode is closed.
+        Otherwise the opened file is opened again with the changed settings
+        if 'reopen', as by Refresh: the plot windows stay open
         """
         self.__save_settings()
         if mode_changed and self._ready:
             self.file_close()
+        elif reopen and self._ready:
+            self.file_refresh()
         else:
             self.__update()
 
@@ -729,7 +736,10 @@ class MainWindow(QMainWindow):
                 SimpleCsvSettings(
                     self._settings["simple_csv"]["delimiter"],
                     self._settings["simple_csv"]["timestamp"],
-                    self._settings["simple_csv"]["scales"]
+                    # A copy: the dialog must not change the settings, which
+                    # are compared with its result
+                    dict(self._settings["simple_csv"]["scales"]),
+                    self._settings["simple_csv"]["timestamp_unit"]
                 ),
                 J1939DumpSettings(
                     self._settings["j1939_dump"]["asc_base"],
@@ -758,11 +768,15 @@ class MainWindow(QMainWindow):
                                                     ret.appearance.cursor.width
             self._settings["plot"]["cursor"]["color"] = \
                                                     ret.appearance.cursor.color
-            self._settings["simple_csv"]["delimiter"] = \
-                                                       ret.simple_csv.delimiter
-            self._settings["simple_csv"]["timestamp"] = \
-                                                       ret.simple_csv.timestamp
-            self._settings["simple_csv"]["scales"] = ret.simple_csv.scales
+            simple_csv = {
+                "delimiter": ret.simple_csv.delimiter,
+                "timestamp": ret.simple_csv.timestamp,
+                "timestamp_unit": ret.simple_csv.timestamp_unit,
+                "scales": ret.simple_csv.scales,
+            }
+            csv_changed = any(self._settings["simple_csv"][key] != value
+                              for key, value in simple_csv.items())
+            self._settings["simple_csv"].update(simple_csv)
             self._settings["j1939_dump"]["asc_base"] = ret.j1939_dump.asc_base
             self._settings["j1939_dump"]["asc_rel_timestamp"] = \
                                                    ret.j1939_dump.rel_timestamp
@@ -772,7 +786,10 @@ class MainWindow(QMainWindow):
                 "scale": ret.spectrum.scale,
                 "detrend": ret.spectrum.detrend,
             }
-            self.__settings_changed(mode_changed)
+            # The opened CSV file gets the changed settings of its reader
+            self.__settings_changed(
+                mode_changed, csv_changed and ret.mode == "simple_csv"
+            )
 
     @pyqtSlot()
     def plot(self) -> None:

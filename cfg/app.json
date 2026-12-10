@@ -24,6 +24,7 @@
     "simple_csv": {
         "delimiter": ";",
         "timestamp": "timestamp",
+        "timestamp_unit": "none",
         "scales": {}
     },
     "j1939_dump": {

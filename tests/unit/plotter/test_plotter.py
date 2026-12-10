@@ -730,8 +730,8 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     Step 0: Plot a signal with a unit and a signal with a value table on
         separate axes
     Step 1: Check that the unit is shown on the Y axis and in the panel, the
-        values - on the Y axis and in the panel, the cursor position is shown
-        in seconds
+        values - on the Y axis and in the panel, the X axis is labeled
+        "Time, s" and the cursor position is shown in seconds
     Step 2: Plot spectra of the same signals
     Step 3: Check that the amplitude has the unit of the signal on the Y axis
         and in the panel, the names of values are not shown, the cursor
@@ -745,6 +745,7 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     unit_ax, enum_ax = pwin.canvas.figure.axes
     assert unit_ax.get_lines()[0].get_label() == TX + "TxSignal1"
     assert unit_ax.get_ylabel() == "unit"
+    assert enum_ax.get_xlabel() == "Time, s"
     assert [label.get_text() for label in enum_ax.get_yticklabels()] == \
            ["0 (Off)", "1 (N/A)", "2 (N/A)", "3 (On)"]
     panel = pwin.panel

@@ -158,6 +158,42 @@ def test_load_settings_without_spectrum():
     with pytest.raises(ValidationError):
         validate(loaded, APP_SETTINGS_SCHEMA)
 
+def test_load_settings_without_timestamp_unit():
+    """
+    Unit-test for load_settings with the user settings saved by a version
+    without the unit of the CSV timestamp column
+
+    Step 0: Check that the shipped default unit is "none" (unknown)
+    Step 1: Save the shipped default settings without
+        "simple_csv"."timestamp_unit" and with a changed timestamp column as
+        the user settings and check that they are rejected by the schema
+    Step 2: Check that the loaded settings get "none", keep the user's
+        timestamp column and pass the schema validation
+    Step 3: Check that the units of the schema are accepted and "µs" is not
+    """
+    with open(get_default_settings_path(), "r",
+              encoding="utf-8") as settings_file:
+        old_settings = json.load(settings_file)
+    assert old_settings["simple_csv"]["timestamp_unit"] == "none"
+    del old_settings["simple_csv"]["timestamp_unit"]
+    old_settings["simple_csv"]["timestamp"] = "time"
+    save_settings(old_settings)
+
+    with pytest.raises(ValidationError):
+        validate(old_settings, APP_SETTINGS_SCHEMA)
+
+    loaded = load_settings()
+    assert loaded["simple_csv"]["timestamp_unit"] == "none"
+    assert loaded["simple_csv"]["timestamp"] == "time"
+    validate(loaded, APP_SETTINGS_SCHEMA)
+
+    for unit in ("s", "ms", "us", "ns"):
+        loaded["simple_csv"]["timestamp_unit"] = unit
+        validate(loaded, APP_SETTINGS_SCHEMA)
+    loaded["simple_csv"]["timestamp_unit"] = "µs"
+    with pytest.raises(ValidationError):
+        validate(loaded, APP_SETTINGS_SCHEMA)
+
 def test_get_cache_path(tmp_path, monkeypatch):
     """
     Unit-test for get_cache_path function

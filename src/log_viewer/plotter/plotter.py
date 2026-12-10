@@ -36,6 +36,9 @@ class BasePlotter(ABC):
     DEFAULT_DRAWSTYLE: Literal["steps", "lines"] = "lines"
     # Unit of the timestamps: "s" or None if it is unknown
     TIME_UNIT: str | None = None
+    # Name of the time column of the plots of signals over seconds, the label
+    # of their X axis
+    TIME_COLUMN = "Time, s"
 
     def __init__(self,
                  filename: os.PathLike[str]) -> None:
@@ -47,6 +50,16 @@ class BasePlotter(ABC):
         self._opened = False
         self._df = pd.DataFrame()
         self._timestamp = self.TIMESTAMP_DEFAULT
+        self._time_unit = self.TIME_UNIT
+
+    @property
+    def time_unit(self) -> str | None:
+        """
+        Returns the unit of the timestamps: "s" or None if it is unknown. It
+        is TIME_UNIT of the plotter unless the opening converts the
+        timestamps into seconds
+        """
+        return self._time_unit
 
     @property
     def plot_vars(self) -> list[str]:
@@ -88,13 +101,24 @@ class BasePlotter(ABC):
         """
         return self._df.filter([self._timestamp, var]).dropna(subset=var)
 
+    def _plot_series(self, var: str) -> pd.DataFrame:
+        """
+        Returns the series of 'var' plotted over time: the timestamp column
+        is TIME_COLUMN if the timestamps are in seconds, the label of the X
+        axis. Otherwise it keeps its name
+        """
+        series = self._get_series(var)
+        if self.time_unit == "s":
+            series = series.rename(columns={self._timestamp: self.TIME_COLUMN})
+        return series
+
     def _frequency_column(self) -> str:
         """
         Gets the name of the frequency column of spectra, the label of their X
         axis: in Hz if the timestamps are in seconds, in 1/unit of the
         timestamps otherwise
         """
-        return "Frequency, Hz" if self.TIME_UNIT == "s" else "Frequency"
+        return "Frequency, Hz" if self.time_unit == "s" else "Frequency"
 
     def _spectrum(self,
                   var: str,
@@ -111,7 +135,7 @@ class BasePlotter(ABC):
         t, y = series_arrays(self._get_series(var))
         freqs, values, info = amplitude_spectrum(t, y, hold, options)
         signal = self.signal_info(var)
-        description = describe(info, signal.unit, self.TIME_UNIT)
+        description = describe(info, signal.unit, self.time_unit)
         # The value table does not apply to amplitudes
         return pd.DataFrame({self._frequency_column(): freqs, var: values}), \
             SignalInfo(
@@ -169,7 +193,7 @@ class BasePlotter(ABC):
             plots = []
             for var in pvars:
                 if not spectrum:
-                    plots.append(self._get_series(var))
+                    plots.append(self._plot_series(var))
                     signal_info[var] = self.signal_info(var)
                     continue
                 try:
@@ -197,7 +221,7 @@ class BasePlotter(ABC):
             marker=marker,
             drawstyle="lines" if spectrum else drawstyle,
             signal_info=signal_info,
-            time_unit=self.TIME_UNIT,
+            time_unit=self.time_unit,
             spectrum=spectrum,
             panel_visible=panel_visible,
             metrics=metrics
@@ -210,32 +234,73 @@ class SimpleCsvPlotter(BasePlotter):
 
     # CSV columns are usually sampled values of continuous signals
     DEFAULT_DRAWSTYLE = "lines"
-    # The timestamp column may be in any units or just a row number
+    # The timestamp column may be in any units or just a row number, unless
+    # its unit is given
     TIME_UNIT = None
+    # Units of the timestamp column: their scales to seconds, None for an
+    # unknown unit
+    TIMESTAMP_UNITS = {"none": None, "s": 1.0, "ms": 1e-3, "us": 1e-6,
+                       "ns": 1e-9}
 
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def __init__(self,
                  filename: os.PathLike[str],
                  delimiter: str,
                  timestamp: str,
-                 scales: dict[str, float]) -> None:
+                 scales: dict[str, float],
+                 timestamp_unit: str = "none") -> None:
+        """
+        :param timestamp: Name of the timestamp column. Rows are numbered if
+            there is no such column
+        :param scales: Scales of the columns by their names
+        :param timestamp_unit: Unit of the timestamp column: "none" if it is
+            unknown, "s", "ms", "us" or "ns" to convert the timestamps into
+            seconds
+        """
         super().__init__(filename)
 
-        if not delimiter or not timestamp:
+        if not delimiter or not timestamp or \
+           timestamp_unit not in self.TIMESTAMP_UNITS:
             raise PlotterInitError
 
         self._timestamp = timestamp
         self._delimiter = delimiter
         self._scales = scales
+        self._timestamp_unit = timestamp_unit
+
+    def __convert_timestamps(self) -> None:
+        """
+        Converts the timestamp column of the given unit into float seconds.
+        Raises ValueError for timestamps which are not numbers
+        """
+        scale = self.TIMESTAMP_UNITS[self._timestamp_unit]
+        if scale is None:
+            return
+        self._df[self._timestamp] = pd.to_numeric(
+            self._df[self._timestamp]
+        ).astype(numpy.float64) * scale
+        self._time_unit = "s"
+        if self._timestamp in self._scales:
+            logging.warning("The scale of the timestamp column %s is applied "
+                            "to the seconds converted from %s: the time may "
+                            "be converted twice", self._timestamp,
+                            self._timestamp_unit)
 
     def open(self) -> LogOpenProgress:
         """
         Performs an opening process
         """
         self._df = pd.read_csv(self._filename, delimiter=self._delimiter)
+        self._time_unit = self.TIME_UNIT
         columns = list(self._df.columns)
         if self._timestamp in columns:
+            self.__convert_timestamps()
             self._df = self._df.sort_values(by=[self._timestamp])
         else:
+            if self._timestamp_unit != "none":
+                logging.warning("No timestamp column %s: rows are numbered, "
+                                "the timestamp unit %s is ignored",
+                                self._timestamp, self._timestamp_unit)
             self._df[self._timestamp] = range(0, len(self._df))
 
         # Apply scales

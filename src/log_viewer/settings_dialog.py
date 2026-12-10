@@ -16,6 +16,10 @@ from generated_ui import Ui_SettingsDialog
 SPECTRUM_WINDOWS = ("rect", "hann", "hamming", "blackman", "flattop")
 SPECTRUM_SCALES = ("linear", "db")
 
+# Units of the timestamp column of CSV files in the order of the items of
+# their selector, kept as the item data
+TIMESTAMP_UNITS = ("none", "s", "ms", "us", "ns")
+
 def _item_index(values: tuple[str, ...], value: str, default: str) -> int:
     """
     Gets the index of the item of 'value' in a selector of 'values', the
@@ -46,6 +50,7 @@ class SimpleCsvSettings:
     delimiter: str = ";"
     timestamp: str = "timestamp"
     scales: dict = None
+    timestamp_unit: str = "none"
 
 @dataclass
 class J1939DumpSettings:
@@ -157,6 +162,11 @@ class SettingsDialog(QDialog):
         self._ui.simpleCsvTimestampEdit.setValidator(
             QRegularExpressionValidator(QRegularExpression("\\S+"))
         )
+        for index, unit in enumerate(TIMESTAMP_UNITS):
+            self._ui.simpleCsvTimestampUnitBox.setItemData(index, unit)
+        self._ui.simpleCsvTimestampUnitBox.setCurrentIndex(_item_index(
+            TIMESTAMP_UNITS, self._settings.simple_csv.timestamp_unit, "none"
+        ))
 
         for name, value in self._settings.simple_csv.scales.items():
             name_edit = QLineEdit(name)
@@ -330,6 +340,8 @@ class SettingsDialog(QDialog):
                                              self._ui.simpleCsvAliasEdit.text()
         self._settings.simple_csv.timestamp = \
                                          self._ui.simpleCsvTimestampEdit.text()
+        self._settings.simple_csv.timestamp_unit = \
+                               self._ui.simpleCsvTimestampUnitBox.currentData()
         self._settings.simple_csv.scales = {}
         for ind, val in enumerate(self._scale_name_edits):
             self._settings.simple_csv.scales[val.text()] = locale.atof(

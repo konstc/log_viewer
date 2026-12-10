@@ -2,12 +2,14 @@
 
 import pytest
 
+from plotter import SimpleCsvPlotter
 from plotter.spectrum import WINDOWS
 from settings_schema import APP_SETTINGS_SCHEMA
 
 # modules under test
 from settings_dialog import SPECTRUM_SCALES, SPECTRUM_WINDOWS, \
-                            SettingsDialog, SpectrumSettings
+                            TIMESTAMP_UNITS, SettingsDialog, \
+                            SpectrumSettings
 
 # pylint: disable-next=unused-argument
 def test_settings_dialog_init(setup_settings_data, qtbot):
@@ -261,3 +263,63 @@ def test_settings_dialog_spectrum_items(setup_settings_data, qtbot):
            len(SPECTRUM_WINDOWS)
     assert settings._ui.spectrumScaleSelectorBox.count() == \
            len(SPECTRUM_SCALES)
+
+@pytest.mark.parametrize("unit, text", [
+    ("none", "unknown"),
+    ("s", "s"),
+    ("ms", "ms"),
+    ("us", "µs"),
+    ("ns", "ns"),
+])
+# pylint: disable-next=unused-argument
+def test_settings_dialog_timestamp_unit(setup_settings_data, qtbot, unit,
+                                        text):
+    """
+    Unit-tests for the timestamp unit setting of SettingsDialog
+
+    Step 0: Instantiate a SettingsDialog object with the timestamp unit and
+        check that the selector shows its name ("µs" for "us")
+    Step 1: Call SettingsDialog.save_settings() and check that the unit is
+        kept
+    Step 2: Select each name, call SettingsDialog.save_settings() and check
+        that the id of the unit is saved
+    """
+    setup_settings_data.simple_csv.timestamp_unit = unit
+    settings = SettingsDialog(setup_settings_data)
+    # pylint: disable=protected-access
+    box = settings._ui.simpleCsvTimestampUnitBox
+    assert box.currentText() == text
+    assert box.currentData() == unit
+
+    settings.save_settings()
+    assert settings.get_settings().simple_csv.timestamp_unit == unit
+
+    for selected, selected_text in zip(TIMESTAMP_UNITS,
+                                       ("unknown", "s", "ms", "µs", "ns")):
+        box.setCurrentText(selected_text)
+        settings.save_settings()
+        assert settings.get_settings().simple_csv.timestamp_unit == selected
+
+# pylint: disable-next=unused-argument
+def test_settings_dialog_timestamp_unit_items(setup_settings_data, qtbot):
+    """
+    Unit-tests for the items of the timestamp unit setting of SettingsDialog
+
+    Step 0: Check that the settings without the unit select "unknown"
+    Step 1: Check that the selector offers the units of the settings schema
+        and of SimpleCsvPlotter as its item data in their order
+    Step 2: Check that the selector is on the Simple CSV reader tab
+    """
+    settings = SettingsDialog(setup_settings_data)
+    # pylint: disable=protected-access
+    box = settings._ui.simpleCsvTimestampUnitBox
+    assert box.currentText() == "unknown"
+    assert box.currentData() == "none"
+    schema = APP_SETTINGS_SCHEMA["properties"]["simple_csv"]["properties"]
+    assert [box.itemData(index) for index in range(box.count())] == \
+           list(TIMESTAMP_UNITS)
+    assert list(TIMESTAMP_UNITS) == schema["timestamp_unit"]["enum"]
+    assert list(TIMESTAMP_UNITS) == list(SimpleCsvPlotter.TIMESTAMP_UNITS)
+    tabs = settings._ui.tabWidget
+    assert tabs.indexOf(settings._ui.simple_csv) == 1
+    assert settings._ui.simple_csv.isAncestorOf(box)
