@@ -11,7 +11,8 @@ import pytest
 # modules under test
 from plotter import BasePlotter, SimpleCsvPlotter, J1939DumpPlotter, \
                     LogOpenProgress, PlotWindow, PlotterInitError, \
-                    PlotterPlotError, SignalInfo
+                    PlotterPlotError, SignalInfo, SpectrumOptions, \
+                    amplitude_spectrum
 from plotter.plotter import _signal_dtype
 
 def test_base_plotter_init():
@@ -75,34 +76,94 @@ def test_simple_csv_plotter(setup_simple_csv_file, qtbot):
     pwin.close()
     qtbot.wait(10)
 
-def test_plotter_spectrum(setup_simple_csv_file, monkeypatch):
+def capture_windows(monkeypatch) -> list[dict]:
     """
-    Unit-test for spectrum plotting of BasePlotter.plot()
-
-    Step 0: Open setup_simple_csv_file and call plot() method with spectrum
-    Step 1: Check that the plotted frequencies are the one-sided DFT sample
-        frequencies of the signal
-    Step 2: Check that the plotted values are magnitudes of the signal's DFT
+    Replaces the plot window of BasePlotter.plot() with a stub. Returns the
+    list of the arguments of the created windows
     """
-    plot_sets = []
+    windows = []
     monkeypatch.setattr("plotter.plotter.PlotWindow",
-                        lambda plot_set, **_: plot_sets.append(plot_set))
+                        lambda **kwargs: windows.append(kwargs))
+    return windows
 
+def test_plotter_spectrum(setup_simple_csv_file, tmp_path, monkeypatch):
+    """
+    Unit-test for spectrum plotting of BasePlotter.plot() for CSV
+
+    Step 0: Open setup_simple_csv_file and plot the spectrum of a signal
+    Step 1: Check that the frequency column is "Frequency" with the one-sided
+        DFT frequencies over the step of the timestamp column, the values are
+        the amplitudes of the signal with the Hann window
+    Step 2: Open a CSV with a sine of amplitude 3 at the center of a bin over
+        the timestamp column with the step of 0.5 and check that the peak is
+        3 at its frequency in 1/unit of the timestamps
+    """
+    windows = capture_windows(monkeypatch)
     plotter = SimpleCsvPlotter(setup_simple_csv_file, ";", "timestamp", {})
     plotter.open()
     plotter.plot([["sig1"]], True)
 
     signal = np.array([0, 1, 2, 1, 0, -1, -2, -1])
     size = signal.size
-    freqs = np.arange(size // 2 + 1) / size
+    hann = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(size) / size)
     expected = np.abs([
-        np.sum(signal * np.exp(-2j * np.pi * k * np.arange(size) / size))
+        np.sum(signal * hann * np.exp(-2j * np.pi * k * np.arange(size) / size))
         for k in range(size // 2 + 1)
-    ])
+    ]) * 2 / np.sum(hann)
+    expected[[0, -1]] /= 2
 
-    spectrum = plot_sets[0][0][0]
-    assert np.allclose(spectrum["freqs"], freqs)
+    spectrum = windows[0]["plot_set"][0][0]
+    assert list(spectrum.columns) == ["Frequency", "sig1"]
+    assert np.allclose(spectrum["Frequency"], np.arange(size // 2 + 1) / size)
     assert np.allclose(spectrum["sig1"], expected)
+
+    path = tmp_path / "sine.csv"
+    step = 0.5
+    pd.DataFrame({
+        "timestamp": np.arange(64) * step,
+        "sine": 3 * np.sin(2 * np.pi * 4 * np.arange(64) / 64),
+    }).to_csv(path, sep=";", index=False)
+    plotter = SimpleCsvPlotter(path, ";", "timestamp", {})
+    plotter.open()
+    plotter.plot([["sine"]], True)
+    spectrum = windows[1]["plot_set"][0][0]
+    assert np.allclose(spectrum["Frequency"], np.fft.rfftfreq(64, step))
+    peak = int(np.argmax(spectrum["sine"]))
+    assert spectrum["Frequency"][peak] == pytest.approx(4 / (64 * step))
+    assert spectrum["sine"][peak] == pytest.approx(3.0, abs=1e-9)
+
+# pylint: disable-next=unused-argument
+def test_j1939_dump_plotter_spectrum(tmp_path, qtbot):
+    """
+    Unit-test for spectrum plotting of J1939DumpPlotter.plot()
+
+    Step 0: Plot the spectrum of a signal of a dump sampled every second
+    Step 1: Check that the frequency column is "Frequency, Hz" with the
+        frequencies in Hz, it labels the X axis
+    Step 2: Check that the cursor readings show f and Δf in Hz and kHz, the
+        statistics show f(Max) in Hz
+    """
+    plotter = open_example_dump(tmp_path)
+    var = TX + "TxSignal1"
+    pwin = plotter.plot([[var]], True, metrics=["max", "t_max"])
+    pwin.canvas.draw()
+    signal = pwin.signals[0]
+    assert np.allclose(signal.t, np.fft.rfftfreq(10, 1.0))
+    assert signal.ax.get_xlabel() == "Frequency, Hz"
+
+    panel = pwin.panel
+    panel.set_cursors(0.3, np.nan)
+    assert panel.cursor_rows["c1"].x.text() == "0.3 Hz"
+    panel.set_cursors(0.1, 1500.0)
+    assert panel.cursor_rows["c2"].x.text() == "1.5 kHz"
+    assert panel.cursor_rows["delta"].x.text() == "+1.4999 kHz"
+    table = panel.stats_table
+    rows = {table.verticalHeaderItem(row).text(): table.item(row, 0).text()
+            for row in range(table.rowCount()) if not table.isRowHidden(row)}
+    f_max = signal.t[np.argmax(signal.y)]
+    assert rows["f(Max)"] == f"{f_max:g} Hz"
+    pwin.close()
+    qtbot.wait(10)
 
 def open_plotter(kind: str, request) -> tuple[BasePlotter, str]:
     """
@@ -184,21 +245,21 @@ def test_plotter_time_unit():
 
 @pytest.mark.parametrize("kind, spectrum, time_unit", [
     ("csv",   False, None),
+    ("csv",   True,  None),
     ("j1939", False, "s"),
-    ("j1939", True,  None),
+    ("j1939", True,  "s"),
 ])
 def test_plotter_window_options(kind, spectrum, time_unit, request,
                                 monkeypatch):
     """
     Unit-test for the options of the plot window passed by BasePlotter.plot()
 
-    Check that the time unit of the plotter (none for a spectrum), the
-    spectrum flag and the panel settings are passed to the plot window, the
-    default panel settings are passed if they are not given
+    Check that the time unit of the plotter (also for a spectrum: its X axis
+    is in 1/time unit), the spectrum flag and the panel settings are passed
+    to the plot window, the default panel settings are passed if they are not
+    given
     """
-    windows = []
-    monkeypatch.setattr("plotter.plotter.PlotWindow",
-                        lambda **kwargs: windows.append(kwargs))
+    windows = capture_windows(monkeypatch)
     plotter, var = open_plotter(kind, request)
 
     plotter.plot([[var]], spectrum, panel_visible=False, metrics=["rms"])
@@ -208,6 +269,137 @@ def test_plotter_window_options(kind, spectrum, time_unit, request,
         assert kwargs["spectrum"] == spectrum
     assert [(kwargs["panel_visible"], kwargs["metrics"])
             for kwargs in windows] == [(False, ["rms"]), (True, None)]
+
+@pytest.mark.parametrize("kind, drawstyle, hold", [
+    ("csv",   "auto",  False),
+    ("csv",   "steps", True),
+    ("csv",   "lines", False),
+    ("j1939", "auto",  True),
+    ("j1939", "steps", True),
+    ("j1939", "lines", False),
+])
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def test_plotter_spectrum_hold(kind, drawstyle, hold, request, monkeypatch):
+    """
+    Unit-test for the resampling of spectra by BasePlotter.plot()
+
+    Check that irregular samples are resampled as the curve of the resulting
+    drawstyle is drawn: held for "steps", interpolated for "lines", "auto" is
+    DEFAULT_DRAWSTYLE of the plotter. The spectrum is drawn with lines
+    """
+    windows = capture_windows(monkeypatch)
+    holds = []
+    def spectrum(t, y, hold, options):
+        holds.append(hold)
+        return amplitude_spectrum(t, y, hold, options)
+    monkeypatch.setattr("plotter.plotter.amplitude_spectrum", spectrum)
+    plotter, var = open_plotter(kind, request)
+
+    plotter.plot([[var]], True, drawstyle=drawstyle)
+    assert holds == [hold]
+    assert windows[0]["drawstyle"] == "lines"
+
+def test_plotter_spectrum_hold_effect(tmp_path, monkeypatch):
+    """
+    Unit-test for the resampling of spectra by BasePlotter.plot()
+
+    Check that the spectrum of an irregularly sampled CSV signal depends on
+    the drawstyle: its values are held or interpolated
+    """
+    windows = capture_windows(monkeypatch)
+    path = tmp_path / "irregular.csv"
+    pd.DataFrame({"timestamp": [0.0, 1.0, 3.0, 4.0, 5.0, 7.0, 8.0],
+                  "sig": [0.0, 4.0, 0.0, 4.0, 0.0, 4.0, 0.0]}
+                 ).to_csv(path, sep=";", index=False)
+    plotter = SimpleCsvPlotter(path, ";", "timestamp", {})
+    plotter.open()
+    plotter.plot([["sig"]], True, drawstyle="steps")
+    plotter.plot([["sig"]], True, drawstyle="lines")
+    held, interpolated = [kwargs["plot_set"][0][0]["sig"].to_numpy()
+                          for kwargs in windows]
+    assert held.shape == interpolated.shape == (5,)
+    assert not np.allclose(held, interpolated)
+
+def test_plotter_spectrum_options(setup_simple_csv_file, monkeypatch):
+    """
+    Unit-test for the options of spectra of BasePlotter.plot()
+
+    Step 0: Plot a spectrum without options and check that the default ones
+        are used
+    Step 1: Plot it with options and check that they are used
+    """
+    capture_windows(monkeypatch)
+    used = []
+    def spectrum(t, y, hold, options):
+        used.append(options)
+        return amplitude_spectrum(t, y, hold, options)
+    monkeypatch.setattr("plotter.plotter.amplitude_spectrum", spectrum)
+    plotter = SimpleCsvPlotter(setup_simple_csv_file, ";", "timestamp", {})
+    plotter.open()
+
+    plotter.plot([["sig1"]], True)
+    plotter.plot([["sig1"]], True, spectrum_options=None)
+    options = SpectrumOptions(window="flattop", scale="db", detrend=False)
+    plotter.plot([["sig1"]], True, spectrum_options=options)
+    assert used == [SpectrumOptions(), SpectrumOptions(), options]
+    assert SpectrumOptions() == SpectrumOptions(window="hann", scale="linear",
+                                                detrend=True)
+
+def test_plotter_spectrum_skipped(tmp_path, monkeypatch, caplog):
+    """
+    Unit-test for signals without a spectrum in BasePlotter.plot()
+
+    Step 0: Open a CSV with a signal, a signal with one sample and a signal
+        with two samples at the same time
+    Step 1: Plot their spectra on two axes and check that the signals
+        without a spectrum are skipped with warnings, the axes without
+        signals are dropped
+    Step 2: Check that plotting spectra of the skipped signals only leads to
+        PlotterPlotError
+    Step 3: Check that the same signals are plotted over time
+    """
+    windows = capture_windows(monkeypatch)
+    path = tmp_path / "sparse.csv"
+    path.write_text("timestamp;good;single;dup\n"
+                    "0;1;5;7\n"
+                    "0;2;;8\n"
+                    "1;3;;\n"
+                    "2;4;;\n", encoding="utf-8")
+    plotter = SimpleCsvPlotter(path, ";", "timestamp", {})
+    plotter.open()
+
+    with caplog.at_level("WARNING"):
+        plotter.plot([["good", "single"], ["dup"]], True)
+    assert [[list(plot.columns) for plot in plots]
+            for plots in windows[0]["plot_set"]] == [[["Frequency", "good"]]]
+    assert set(windows[0]["signal_info"]) == {"good"}
+    warnings = [record.getMessage() for record in caplog.records
+                if record.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert "single" in warnings[0] and "dup" in warnings[1]
+
+    with pytest.raises(PlotterPlotError):
+        plotter.plot([["single"], ["dup"]], True)
+    assert len(windows) == 1
+
+    plotter.plot([["single"], ["dup"]], False)
+    assert len(windows[1]["plot_set"]) == 2
+
+def test_plotter_spectrum_title(setup_simple_csv_file, monkeypatch):
+    """
+    Unit-test for the title of the windows of BasePlotter.plot()
+
+    Check that the spectrum window is titled "Spectrum: …", while the plot of
+    the same signals is "Plot: …"
+    """
+    windows = capture_windows(monkeypatch)
+    plotter = SimpleCsvPlotter(setup_simple_csv_file, ";", "timestamp", {})
+    plotter.open()
+    plotter.plot([["sig1"]], False)
+    plotter.plot([["sig1"]], True)
+    assert [kwargs["title"] for kwargs in windows] == [
+        "Plot: [['sig1']]", "Spectrum: [['sig1']]"
+    ]
 
 # pylint: disable-next=unused-argument
 def test_j1939_dump_plotter(setup_j1939_dump_file, qtbot):
@@ -538,11 +730,12 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     Step 0: Plot a signal with a unit and a signal with a value table on
         separate axes
     Step 1: Check that the unit is shown on the Y axis and in the panel, the
-        values - on the Y axis and in the panel, the cursor position is shown
-        in seconds
+        values - on the Y axis and in the panel, the X axis is labeled
+        "Time, s" and the cursor position is shown in seconds
     Step 2: Plot spectra of the same signals
-    Step 3: Check that neither units nor values are shown, the cursor
-        position is a frequency
+    Step 3: Check that the amplitude has the unit of the signal on the Y axis
+        and in the panel, the names of values are not shown, the cursor
+        position is a frequency in Hz
     """
     plotter = open_example_dump(tmp_path)
     vars_set = [[TX + "TxSignal1"], [TX + "TxSignal2"]]
@@ -552,6 +745,7 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
     unit_ax, enum_ax = pwin.canvas.figure.axes
     assert unit_ax.get_lines()[0].get_label() == TX + "TxSignal1"
     assert unit_ax.get_ylabel() == "unit"
+    assert enum_ax.get_xlabel() == "Time, s"
     assert [label.get_text() for label in enum_ax.get_yticklabels()] == \
            ["0 (Off)", "1 (N/A)", "2 (N/A)", "3 (On)"]
     panel = pwin.panel
@@ -566,16 +760,75 @@ def test_j1939_dump_plotter_plot_signal_info(tmp_path, qtbot):
 
     pwin = plotter.plot(vars_set, True)
     pwin.canvas.draw()
-    for ax, pvars in zip(pwin.canvas.figure.axes, vars_set):
+    for ax, pvars, unit in zip(pwin.canvas.figure.axes, vars_set,
+                               ("unit", "")):
         assert ax.get_lines()[0].get_label() == pvars[0]
-        assert ax.get_ylabel() == ""
+        assert ax.get_ylabel() == unit
         assert not any("(" in label.get_text()
                        for label in ax.get_yticklabels())
     panel = pwin.panel
-    assert [panel.item(idx).text(1) for idx in range(2)] == ["", ""]
-    assert panel.stats_header.unit.isHidden()
+    assert [panel.item(idx).text(1) for idx in range(2)] == ["unit", ""]
+    assert panel.stats_header.unit.text() == "[unit]"
     panel.set_cursors(0.25, np.nan)
-    assert panel.cursor_rows["c1"].x.text() == "0.25"
+    assert panel.cursor_rows["c1"].x.text() == "0.25 Hz"
+    assert panel.item(0).text(1).endswith(" unit")
     assert "(" not in panel.item(1).text(1)
+    panel.select(1)
+    assert panel.stats_header.unit.isHidden()
     pwin.close()
     qtbot.wait(10)
+
+@pytest.mark.parametrize("scale", ["linear", "db"])
+def test_j1939_dump_plotter_spectrum_signal_info(scale, tmp_path,
+                                                 monkeypatch):
+    """
+    Unit-test for metadata of spectra of J1939DumpPlotter
+
+    Step 0: Plot spectra of a signal with a unit and a comment and a signal
+        with a multiline comment and a value table
+    Step 1: Check that the unit is the unit of the signal (linear scale) or
+        "dB", the value table is dropped, the comment of the signal is
+        followed by the description of the spectrum with frequencies in Hz
+    Step 2: Check that a signal without a comment gets the description only
+    """
+    windows = capture_windows(monkeypatch)
+    dbc_path = tmp_path / "comment.dbc"
+    dbc_path.write_text(COMMENT_DBC, encoding="utf-8")
+    path = str(tmp_path / "dump.csv")
+    pd.DataFrame([{
+        "timestamp": idx, "arbitration_id": "0x18ff0064",
+        "extended": 1, "remote": 0, "error": 0, "dlc": 2,
+        "data": base64.b64encode(bytes([idx, idx % 2])).decode()
+    } for idx in range(10)]).to_csv(path, index=False)
+    plotter = J1939DumpPlotter(path, [str(dbc_path)])
+    while plotter.open() == LogOpenProgress.OPEN_IN_PROGRESS:
+        pass
+
+    prefix = "SA100.PDU2.GE0.Message."
+    plotter.plot([[prefix + "Speed", prefix + "State"]], True,
+                 spectrum_options=SpectrumOptions(scale=scale))
+    infos = windows[0]["signal_info"]
+    description = "Hann window, mean removed; fs = 1 Hz, N = 10, Δf = 0.1 Hz"
+    if scale == "db":
+        assert infos[prefix + "Speed"] == SignalInfo(
+            unit="dB", comment="Vehicle speed\nAmplitude spectrum in dB re 1 "
+                               "km/h, " + description
+        )
+        assert infos[prefix + "State"].unit == "dB"
+    else:
+        assert infos[prefix + "Speed"] == SignalInfo(
+            unit="km/h", comment="Vehicle speed\nAmplitude spectrum, " +
+                                 description
+        )
+        assert infos[prefix + "State"].unit is None
+    assert infos[prefix + "State"].choices is None
+    assert infos[prefix + "State"].comment.startswith(
+        "First line\nSecond line\nAmplitude spectrum"
+    )
+
+    plotter = open_example_dump(tmp_path)
+    plotter.plot([[RX + "RxSignal1"]], True)
+    assert windows[1]["signal_info"] == {
+        RX + "RxSignal1": SignalInfo(comment="Amplitude spectrum, " +
+                                             description)
+    }

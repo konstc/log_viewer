@@ -33,16 +33,29 @@ APP_SETTINGS_SCHEMA = {
                                     "items": {"type": "string"}}
                     },
                     "required": ["visible", "metrics"]
+                },
+                "spectrum": {
+                    "type": "object",
+                    "properties": {
+                        "window": {"enum": ["rect", "hann", "hamming",
+                                            "blackman", "flattop"]},
+                        "scale": {"enum": ["linear", "db"]},
+                        # The mean is removed before the FFT
+                        "detrend": {"type": "boolean"}
+                    },
+                    "required": ["window", "scale", "detrend"]
                 }
             },
             "required": ["style", "linestyle", "linewidth", "marker",
-                         "drawstyle", "cursor", "panel"]
+                         "drawstyle", "cursor", "panel", "spectrum"]
         },
         "simple_csv": {
             "type": "object",
             "properties": {
                 "delimiter": {"type": "string"},
                 "timestamp": {"type": "string"},
+                # Unit of the timestamp column, "none" if it is unknown
+                "timestamp_unit": {"enum": ["none", "s", "ms", "us", "ns"]},
                 "scales": {
                     "type": "object",
                     "patternProperties": {
@@ -50,7 +63,7 @@ APP_SETTINGS_SCHEMA = {
                     }
                 }
             },
-            "required": ["delimiter", "timestamp", "scales"]
+            "required": ["delimiter", "timestamp", "timestamp_unit", "scales"]
         },
         "j1939_dump": {
             "type": "object",

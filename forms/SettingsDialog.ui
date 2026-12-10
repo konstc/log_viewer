@@ -359,9 +359,9 @@
        <property name="geometry">
         <rect>
          <x>10</x>
-         <y>40</y>
+         <y>70</y>
          <width>461</width>
-         <height>371</height>
+         <height>341</height>
         </rect>
        </property>
        <property name="title">
@@ -373,7 +373,7 @@
           <x>10</x>
           <y>20</y>
           <width>441</width>
-          <height>301</height>
+          <height>271</height>
          </rect>
         </property>
         <property name="selectionMode">
@@ -400,7 +400,7 @@
         <property name="geometry">
          <rect>
           <x>100</x>
-          <y>330</y>
+          <y>300</y>
           <width>351</width>
           <height>31</height>
          </rect>
@@ -490,6 +490,57 @@
        <property name="text">
         <string>Timestamp column:</string>
        </property>
+      </widget>
+      <widget class="QLabel" name="simpleCsvTimestampUnitLabel">
+       <property name="geometry">
+        <rect>
+         <x>250</x>
+         <y>40</y>
+         <width>104</width>
+         <height>16</height>
+        </rect>
+       </property>
+       <property name="text">
+        <string>Timestamp unit:</string>
+       </property>
+      </widget>
+      <widget class="QComboBox" name="simpleCsvTimestampUnitBox">
+       <property name="geometry">
+        <rect>
+         <x>360</x>
+         <y>40</y>
+         <width>100</width>
+         <height>21</height>
+        </rect>
+       </property>
+       <property name="toolTip">
+        <string>Unit of the timestamp column. The time is converted into seconds: the cursor readings and the statistics get units of time, the frequencies of spectra are in Hz. unknown: the timestamps are shown as plain numbers</string>
+       </property>
+       <item>
+        <property name="text">
+         <string>unknown</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>s</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>ms</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>µs</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>ns</string>
+        </property>
+       </item>
       </widget>
      </widget>
      <widget class="QWidget" name="dump_decoder">
@@ -604,6 +655,113 @@
           <widget class="QPushButton" name="clearDatabaseButton">
            <property name="text">
             <string>Clear</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </widget>
+     </widget>
+     <widget class="QWidget" name="spectrum">
+      <attribute name="title">
+       <string>Spectrum</string>
+      </attribute>
+      <widget class="QGroupBox" name="spectrumBox">
+       <property name="geometry">
+        <rect>
+         <x>10</x>
+         <y>10</y>
+         <width>461</width>
+         <height>121</height>
+        </rect>
+       </property>
+       <property name="title">
+        <string>Amplitude spectrum</string>
+       </property>
+       <widget class="QWidget" name="spectrumLayoutWidget">
+        <property name="geometry">
+         <rect>
+          <x>10</x>
+          <y>30</y>
+          <width>201</width>
+          <height>81</height>
+         </rect>
+        </property>
+        <layout class="QVBoxLayout" name="spectrumLayout">
+         <item>
+          <layout class="QFormLayout" name="spectrumFormLayout">
+           <item row="0" column="0">
+            <widget class="QLabel" name="spectrumWindowLabel">
+             <property name="text">
+              <string>Window:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <widget class="QComboBox" name="spectrumWindowSelectorBox">
+             <property name="toolTip">
+              <string>Window applied before the FFT: Hann is a good default, Flat top gives the most accurate amplitudes, Rectangular gives the narrowest peaks with the strongest leakage</string>
+             </property>
+             <item>
+              <property name="text">
+               <string>Rectangular</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>Hann</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>Hamming</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>Blackman</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>Flat top</string>
+              </property>
+             </item>
+            </widget>
+           </item>
+           <item row="1" column="0">
+            <widget class="QLabel" name="spectrumScaleLabel">
+             <property name="text">
+              <string>Scale:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="1">
+            <widget class="QComboBox" name="spectrumScaleSelectorBox">
+             <property name="toolTip">
+              <string>Linear: amplitude in the units of the signal, dB: 20·log10 of the amplitude, dB re 1 unit of the signal</string>
+             </property>
+             <item>
+              <property name="text">
+               <string>Linear</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>dB</string>
+              </property>
+             </item>
+            </widget>
+           </item>
+          </layout>
+         </item>
+         <item>
+          <widget class="QCheckBox" name="spectrumDetrendBox">
+           <property name="toolTip">
+            <string>Subtract the mean of the signal before the FFT, so that the 0 Hz bin does not dominate the scale of the plot</string>
+           </property>
+           <property name="text">
+            <string>Remove mean</string>
            </property>
           </widget>
          </item>

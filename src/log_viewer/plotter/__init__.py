@@ -11,8 +11,10 @@ from .exceptions import PlotterInvalidData, PlotterInitError, \
 from .plotter import BasePlotter, LogOpenProgress, SimpleCsvPlotter, \
                      J1939DumpPlotter
 from .signal_info import SignalInfo, format_frequency, format_number, \
-                         format_signed, format_signed_time, format_time, \
-                         format_value, short_names
+                         format_signed, format_signed_time, \
+                         format_signed_x, format_time, format_value, \
+                         format_x, short_names
+from .spectrum import SpectrumInfo, SpectrumOptions, amplitude_spectrum
 from .signal_stats import DEFAULT_METRICS, METRIC_GROUPS, METRICS, \
                           METRICS_BY_KEY, Metric, MetricKind, Segment, \
                           known_metrics, range_stats, segment, value_at

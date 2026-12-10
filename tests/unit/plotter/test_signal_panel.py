@@ -554,9 +554,10 @@ def test_signal_panel_spectrum(make_plot_window):
     """
     Unit-test for the panel of spectra
 
-    Step 0: Instantiate a PlotWindow of spectra drawn with steps and the
-        metrics making sense for spectra or not
-    Step 1: Check that X of the cursor is "f" without a unit of time
+    Step 0: Instantiate a PlotWindow of spectra of a CSV (unknown time unit)
+        drawn with steps and the metrics making sense for spectra or not
+    Step 1: Check that X of the cursor is "f" shown as a number without a
+        unit
     Step 2: Place both cursors and check that Δ shows Δf by format_number()
         and the rate is hidden
     Step 3: Check that only the metrics of spectra are shown with f instead
@@ -595,6 +596,43 @@ def test_signal_panel_spectrum(make_plot_window):
 
     panel.set_cursors(0.0625, math.nan)
     assert c1_texts(panel) == ("0.0625", "3.25")
+
+@pytest.mark.parametrize("time_unit, texts", [
+    ("s", {"c1": "250 Hz", "c2": "1.25 kHz", "delta": "+1 kHz",
+           "f_max": "500 Hz", "f_min": "1.5 kHz"}),
+    (None, {"c1": "250", "c2": "1250", "delta": "+1000", "f_max": "500",
+            "f_min": "1500"}),
+])
+def test_signal_panel_spectrum_units(time_unit, texts, make_plot_window):
+    """
+    Unit-test for the units of the panel of spectra
+
+    Step 0: Instantiate a PlotWindow of spectra in dB of signals over seconds
+        (J1939) or over an unknown time unit (CSV)
+    Step 1: Check that the positions of the cursors and Δf are in Hz or kHz
+        for seconds and numbers otherwise
+    Step 2: Check that f(Min) and f(Max) of the statistics are in Hz for
+        seconds and numbers otherwise
+    Step 3: Check that the unit of the amplitude is shown in the list, the
+        readings and the header of the statistics
+    """
+    plot_set = [[pd.DataFrame({"Frequency, Hz": [0.0, 500.0, 1000.0, 1500.0],
+                               "sig": [-20.0, 6.0, -3.0, -40.0]})]]
+    pwin = make_plot_window(plot_set, spectrum=True, time_unit=time_unit,
+                            signal_info={"sig": SignalInfo(unit="dB")},
+                            metrics=["max", "t_min", "t_max"])
+    panel = pwin.panel
+
+    assert panel.item(0).text(1) == "dB"
+    assert panel.stats_header.unit.text() == "[dB]"
+    panel.set_cursors(250.0, 1250.0, 1)
+    assert row_texts(panel, "c1") == (texts["c1"], "-7 dB")
+    assert row_texts(panel, "c2") == (texts["c2"], "-21.5 dB")
+    assert row_texts(panel, "delta") == (texts["delta"], "-14.5 dB")
+    assert panel.item(0).text(1) == "-7 dB"
+    assert stats_column(panel, STATS_ALL) == {
+        "Max": "6", "f(Min)": texts["f_min"], "f(Max)": texts["f_max"]
+    }
 
 def test_signal_panel_no_signals(qtbot):
     """
@@ -915,6 +953,10 @@ def test_signal_panel_width(make_plot_window, qtbot):
     ("n", 3.0, "rpm", "s", "3"),
     ("changes", 0.0, None, None, "0"),
     ("t_min", 0.0125, "rpm", "s", "12.500 ms"),
+    ("t_max", 1500.0, "rpm", "Hz", "1.5 kHz"),
+    ("t_min", 0.25, None, "Hz", "0.25 Hz"),
+    ("t_max", 0.25, None, None, "0.25"),
+    ("t_max", math.nan, None, "Hz", "N/A"),
     ("period", 0.0125, "rpm", None, "0.0125"),
     ("period", math.nan, "rpm", "s", "N/A"),
 ])
@@ -925,7 +967,7 @@ def test_metric_text(key, value, unit, x_unit, expected):
 
     Check the texts of the kinds of metrics: values with the names of the
     value table, numbers, integrals with the unit times seconds, percents,
-    counts and positions on the X axis
+    counts and positions on the X axis in s, Hz or without a unit
     """
     info = SignalInfo(unit=unit, choices={1: "On"})
     assert metric_text(METRICS_BY_KEY[key], value, info, x_unit) == expected

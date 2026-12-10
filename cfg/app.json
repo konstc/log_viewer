@@ -14,11 +14,17 @@
         "panel": {
             "visible": true,
             "metrics": ["min", "max", "p2p", "mean", "rms"]
+        },
+        "spectrum": {
+            "window": "hann",
+            "scale": "linear",
+            "detrend": true
         }
     },
     "simple_csv": {
         "delimiter": ";",
         "timestamp": "timestamp",
+        "timestamp_unit": "none",
         "scales": {}
     },
     "j1939_dump": {

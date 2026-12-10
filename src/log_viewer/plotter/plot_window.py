@@ -125,7 +125,9 @@ class PlotWindow(QWidget):
         :param signal_info: Metadata of the signals by their names: units are
             shown on the Y axes and in the panel, names of values - on the Y
             axes and in the panel
-        :param time_unit: Unit of the X axis ("s" or None if it is unknown)
+        :param time_unit: Unit of the time of the signals ("s" or None if it
+            is unknown). The X axis of spectra is in Hz if the time is in
+            seconds
         :param spectrum: Signals are spectra: the X axis is a frequency
         :param panel_visible: The signal panel is shown
         :param metrics: Ids of the metrics shown in the statistics of the
