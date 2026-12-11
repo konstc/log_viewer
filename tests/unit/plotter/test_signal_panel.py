@@ -503,8 +503,9 @@ def test_signal_panel_metrics_menu(make_plot_window):
                Qt.ContextMenuPolicy.ActionsContextMenu
         assert menu_texts(widget) == [
             "Copy", "-", "Min", "Max", "P-P", "Mean", "RMS", "Std",
-            "Integral", "-", "t(Min)", "t(Max)", "-", "Changes", "Duty", "-",
-            "N", "Period", "Period min", "Period max",
+            "Integral", "-", "Median", "P5", "P95", "-", "t(Min)", "t(Max)",
+            "-", "Changes", "Duty", "-", "N", "Period", "Period min",
+            "Period max", "Jitter",
         ]
     for row, metric in enumerate(METRICS):
         assert table.verticalHeaderItem(row).toolTip() == metric.description
@@ -922,6 +923,30 @@ def test_signal_panel_copy(make_plot_window):
         STATE, "C1\t10.000000 s\t1 (On)", "\tAll\tView"
     ]
 
+def test_signal_panel_distribution_metrics(make_plot_window):
+    """
+    Unit-test for the quantiles and Jitter of held states with a value table
+
+    Check All, View and C1–C2 in the copied text: the quantiles with the
+    names of the values, Jitter in units of time, the held values at the ends
+    of the ranges are weighed. Jitter of two samples is N/A
+    """
+    plot_set = [[pd.DataFrame({"t": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11],
+                               STATE: [0] * 6 + [1, 1, 2, 2, 2]})]]
+    panel = make_plot_window(plot_set, signal_info=INFO, time_unit="s",
+                             drawstyle="steps",
+                             metrics=["median", "p5", "p95", "jitter"]).panel
+    panel.set_view_range(5.5, 9.5)
+    panel.set_cursors(11.0, 8.0, 1)
+    assert panel.copy_text().split("\n")[-6:] == [
+        "\tAll\tView\tC1–C2", "Median\t0 (Off)\t1 (On)\t2 (Error)",
+        "P5\t0 (Off)\t0 (Off)\t2 (Error)",
+        "P95\t2 (Error)\t2 (Error)\t2 (Error)",
+        "Jitter\t300.000 ms\t0.000000 s\t500.000 ms", "",
+    ]
+    panel.set_cursors(8.5, 10.0, 1)
+    assert stats_column(panel, STATS_CURSORS)["Jitter"] == "N/A"
+
 def test_signal_panel_width(make_plot_window, qtbot):
     """
     Unit-test for the default width of the panel
@@ -959,6 +984,8 @@ def test_signal_panel_width(make_plot_window, qtbot):
     ("t_max", math.nan, None, "Hz", "N/A"),
     ("period", 0.0125, "rpm", None, "0.0125"),
     ("period", math.nan, "rpm", "s", "N/A"),
+    ("p95", 2.5, "rpm", "s", "2.5"),
+    ("jitter", 0.0005, None, "s", "500.000 µs"),
 ])
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def test_metric_text(key, value, unit, x_unit, expected):
