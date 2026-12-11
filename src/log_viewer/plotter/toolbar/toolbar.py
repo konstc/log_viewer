@@ -52,6 +52,8 @@ class PlotterToolbar(QToolBar):
     cursors_changed = pyqtSignal(float, float, int, bool)
     # The signal panel is shown (True) or hidden (False) by the user
     panel_toggled = pyqtSignal(bool)
+    # The distribution window is opened (True) or closed (False) by the user
+    distribution_toggled = pyqtSignal(bool)
 
     toolitems = (
         ("Home", "Reset original view", "_home"),
@@ -87,8 +89,10 @@ class PlotterToolbar(QToolBar):
         (None, None, None),
         ("Save", "Save the plot into file", "_save_figure"),
         (None, None, None),
+        ("Distribution", "Open or close the window with the distribution "
+         "of the values of the selected signal over time", "_distribution"),
         ("Signals", "Show or hide the panel with signals, cursor readings "
-         "and statistics", "_panel")
+         "and statistics", "_panel"),
     )
 
     # pylint: disable-next=too-many-arguments
@@ -101,6 +105,7 @@ class PlotterToolbar(QToolBar):
                  cursor_color: str = "red",
                  x_bounds: tuple[float, float] = (-math.inf, math.inf),
                  panel_visible: bool = True,
+                 distribution: bool = True,
                  save_figure: Callable[[str], None] | None = None,
                  parent = None):
         """
@@ -109,6 +114,7 @@ class PlotterToolbar(QToolBar):
         :param x_bounds: The cursors locked together stop at these positions
             on the X axis, e.g. the first and the last samples of the plot
         :param panel_visible: Initial state of the "Signals" button
+        :param distribution: The toolbar has the "Distribution" button
         :param save_figure: Saves the figure into the file chosen by the
             "Save" button, savefig() of the figure if None
         """
@@ -121,13 +127,15 @@ class PlotterToolbar(QToolBar):
 
         self._actions = {}
         for text, tooltip, callback in self.toolitems:
+            if callback == "_distribution" and not distribution:
+                continue
             if text is None:
                 self.addSeparator()
             else:
                 act = self.addAction(text, getattr(self, callback))
                 self._actions[callback] = act
                 if callback in ["_zoom_rect", "_cursor", "_cursor_lock",
-                                "_panel"]:
+                                "_panel", "_distribution"]:
                     act.setCheckable(True)
                 if tooltip:
                     act.setToolTip(tooltip)
@@ -173,6 +181,14 @@ class PlotterToolbar(QToolBar):
         Gets the tool of the cursors
         """
         return self._cursor_tool
+
+    def set_distribution_checked(self, checked: bool) -> None:
+        """
+        Checks or unchecks the "Distribution" button if there is one, e.g.
+        when the window is closed by itself
+        """
+        if "_distribution" in self._actions:
+            self._actions["_distribution"].setChecked(checked)
 
     def set_snap_points(self, points: np.ndarray) -> None:
         """
@@ -280,6 +296,12 @@ class PlotterToolbar(QToolBar):
     # pylint: disable-next=unused-argument
     def _panel(self, *args):
         self.panel_toggled.emit(self._actions["_panel"].isChecked())
+
+    # pylint: disable-next=unused-argument
+    def _distribution(self, *args):
+        self.distribution_toggled.emit(
+            self._actions["_distribution"].isChecked()
+        )
 
     # pylint: disable-next=unused-argument
     def _save_figure(self, *args):

@@ -26,4 +26,6 @@ from .signal_stats import DEFAULT_METRICS, METRIC_GROUPS, METRICS, \
                           time_at_or_below, time_histogram, time_in_states, \
                           value_at
 from .signal_panel import PanelOptions, PanelSignal, SignalPanel
+from .distribution_window import DistributionOptions, DistributionWindow, \
+                                  Histogram
 from .plot_window import PlotWindow

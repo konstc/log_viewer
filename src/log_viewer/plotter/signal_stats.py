@@ -119,6 +119,15 @@ class Segment: # pylint: disable=too-many-instance-attributes
         return float(np.sum(weighted)), float(np.dot(weighted, self.node_y))
 
     @cached_property
+    def sorted_nodes(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Gets the values of the nodes with a positive weight in ascending
+        order and their weights. Empty arrays for an empty range and a range
+        of zero length
+        """
+        return _sorted_by_value(self.node_y, self.weights)
+
+    @cached_property
     def distribution(self) -> tuple[np.ndarray, np.ndarray]:
         """
         Gets the distribution of the values over time: the values of the
@@ -127,18 +136,19 @@ class Segment: # pylint: disable=too-many-instance-attributes
         them (the last sum is T). Empty arrays for an empty range and a range
         of zero length
         """
-        return _sorted_by_value(self.node_y, self.weights)
+        values, weights = self.sorted_nodes
+        return values, np.cumsum(weights)
 
 def _sorted_by_value(values: np.ndarray,
                      weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
-    Gets the 'values' with positive 'weights' in ascending order and the
-    cumulative sums of their weights
+    Gets the 'values' with positive 'weights' and their weights in ascending
+    order of the values
     """
     positive = weights > 0
     values, weights = values[positive], weights[positive]
     order = np.argsort(values, kind="stable")
-    return values[order], np.cumsum(weights[order])
+    return values[order], weights[order]
 
 def quantile(seg: Segment, q: float) -> float:
     """
@@ -168,15 +178,24 @@ def time_histogram(seg: Segment, edges: np.ndarray) -> np.ndarray:
     Gets the time of 'seg' with a value in each bin [edges[i], edges[i + 1])
     of the ascending 'edges', the last bin includes its right edge, as
     np.histogram() weighted by time. The values out of the edges are not
-    counted. Zeros for an empty range and a range of zero length
+    counted. Zeros for an empty range and a range of zero length. The
+    weights are summed by bins, so the time of a bin has no rounding errors
+    of the other bins
     """
-    values, cumulative = seg.distribution
     edges = np.asarray(edges, dtype=np.float64)
+    if edges.size < 2:
+        return np.zeros(0)
+    values, weights = seg.sorted_nodes
+    # The nodes of bin i are values[idx[i]:idx[i + 1]]
     idx = np.searchsorted(values, edges, side="left")
-    if idx.size:
-        idx[-1] = np.searchsorted(values, edges[-1], side="right")
-    below = np.concatenate(([0.0], cumulative))
-    return np.diff(below[idx])
+    idx[-1] = np.searchsorted(values, edges[-1], side="right")
+    starts, stops = idx[:-1], idx[1:]
+    # Sums of the pairs of indices (start, stop), the stop of the last node
+    # is the appended zero
+    sums = np.add.reduceat(np.append(weights, 0.0),
+                           np.column_stack((starts, stops)).ravel())[::2]
+    # reduceat() of an empty bin gives the weight at its start
+    return np.where(stops > starts, sums, 0.0)
 
 def time_in_states(seg: Segment) -> tuple[np.ndarray, np.ndarray]:
     """
