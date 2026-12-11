@@ -465,7 +465,7 @@ def test_signal_panel_view_stats(make_plot_window, monkeypatch, qtbot):
     qtbot.waitUntil(lambda: stats_column(panel, STATS_VIEW)["Min"] == "850")
     assert stats_column(panel, STATS_VIEW) == {"Min": "850", "Max": "1000",
                                                "P-P": "150", "Mean": "940.625",
-                                               "RMS": "941.768"}
+                                               "RMS": "942.279"}
     assert stats_column(panel, STATS_ALL) == all_stats
     assert calls == [(id(pwin.signals[0].t), 5, 25)]
 
@@ -513,7 +513,7 @@ def test_signal_panel_metrics_menu(make_plot_window):
     actions["rms"].trigger()
     assert list(stats_column(panel, STATS_ALL)) == ["Min", "Max", "Mean",
                                                     "RMS"]
-    assert stats_column(panel, STATS_ALL)["RMS"] == "926.912"
+    assert stats_column(panel, STATS_ALL)["RMS"] == "927.586"
     assert table.height() > height
     assert emitted == [{"visible": True,
                         "metrics": ["min", "max", "mean", "rms"]}]
@@ -827,7 +827,7 @@ def test_signal_panel_cursor_stats(make_plot_window, monkeypatch):
         assert not table.isColumnHidden(STATS_CURSORS)
         assert stats_column(panel, STATS_CURSORS) == {
             "Min": "900", "Max": "1000", "P-P": "100", "Mean": "962.5",
-            "RMS": "962.852",
+            "RMS": "963.392",
         }
     assert calls == [id(pwin.signals[0].t)] * 2
 

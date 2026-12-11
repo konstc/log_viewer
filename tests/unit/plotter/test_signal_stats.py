@@ -23,11 +23,12 @@ def arrays(*values) -> list[np.ndarray]:
     """
     return [np.array(value, dtype=np.float64) for value in values]
 
-def approx(expected: dict[str, float]) -> dict:
+def approx(expected: dict[str, float], **kwargs) -> dict:
     """
-    Gets 'expected' metrics compared approximately, NaN equal to NaN
+    Gets 'expected' metrics compared approximately (with the tolerances of
+    pytest.approx() 'kwargs'), NaN equal to NaN
     """
-    return {key: pytest.approx(value, nan_ok=True)
+    return {key: pytest.approx(value, nan_ok=True, **kwargs)
             for key, value in expected.items()}
 
 @pytest.mark.parametrize("x, hold, expected", [
@@ -161,6 +162,135 @@ def test_segment_empty(x0, x1, t):
     assert seg.node_t.size == seg.node_y.size == seg.t.size == 0
     assert math.isnan(seg.duration)
 
+@pytest.mark.parametrize("x0, x1, held, lines", [
+    (5.0, 25.0, [5, 10, 5, 0], [2.5, 7.5, 7.5, 2.5]),
+    (-math.inf, math.inf, [10, 10, 10, 0], [5, 10, 10, 5]),
+    (10.0, 20.0, [10, 0], [5, 5]),
+    (15.0, 15.0, [0, 0], [0, 0]),
+])
+def test_segment_weights(x0, x1, held, lines):
+    """
+    Unit-test for the weights of the nodes of a segment
+
+    Step 0: Check that a held node weighs the time until the next node (the
+        last one weighs 0) and a node of lines weighs half of the intervals at
+        both of its sides
+    Step 1: Check that the weights sum to the length of the range
+    """
+    for hold, expected in ((True, held), (False, lines)):
+        seg = segment(T, Y, x0, x1, hold)
+        assert list(seg.weights) == pytest.approx(expected)
+        assert float(np.sum(seg.weights)) == pytest.approx(seg.duration)
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_segment_weights_sum(hold):
+    """
+    Unit-test for the sum of the weights of a signal sampled irregularly
+
+    Check that the weights of any range sum to its length, while the empty
+    range has no weights
+    """
+    rng = np.random.default_rng(1)
+    t = np.cumsum(rng.uniform(0.001, 0.1, 1000))
+    y = rng.normal(size=t.size)
+    for x0, x1 in ((-math.inf, math.inf), (t[10], t[500]),
+                   (t[10] + 0.0005, t[500] - 0.0005)):
+        seg = segment(t, y, x0, x1, hold)
+        assert float(np.sum(seg.weights)) == pytest.approx(seg.duration,
+                                                           rel=1e-12)
+    assert segment(t, y, 1e9, 2e9, hold).weights.size == 0
+
+def polyline_stats(t: np.ndarray, y: np.ndarray, x0: float, x1: float,
+                   hold: bool) -> dict[str, float]:
+    """
+    Gets Mean, RMS, Std, Integral and Duty of the signal ('t', 'y') at the
+    range [x0, x1] by the exact integrals of the drawn curve: of the held
+    values with 'hold', otherwise of the line between the samples and of its
+    square
+    """
+    seg = segment(t, y, x0, x1, hold)
+    dt = np.diff(seg.node_t)
+    y0, y1 = seg.node_y[:-1], seg.node_y[1:]
+    if hold:
+        integral, square = np.dot(y0, dt), np.dot(y0 * y0, dt)
+        nonzero = y0 != 0
+    else:
+        integral = np.dot(y0 + y1, dt) / 2
+        square = np.dot(y0 * y0 + y0 * y1 + y1 * y1, dt) / 3
+        nonzero = (y0 != 0) | (y1 != 0)
+    mean = integral / seg.duration
+    rms = math.sqrt(square / seg.duration)
+    return {"mean": mean, "rms": rms,
+            "std": math.sqrt(max(rms * rms - mean * mean, 0.0)),
+            "integral": integral,
+            "duty": 100 * np.dot(nonzero, dt) / seg.duration}
+
+def test_metrics_hold_as_curve():
+    """
+    Unit-test for the metrics over time of held values sampled irregularly
+
+    Check that Mean, RMS, Std, Integral and Duty are the exact integrals of
+    the held values, for the whole signal and for a range between samples
+    """
+    rng = np.random.default_rng(2)
+    t = np.cumsum(rng.uniform(0.01, 1.0, 500))
+    y = np.where(rng.random(t.size) < 0.3, 0.0, rng.normal(1, 2, t.size))
+    for x0, x1 in ((-math.inf, math.inf), (t[3] + 0.005, t[400] - 0.005)):
+        expected = polyline_stats(t, y, x0, x1, True)
+        assert range_stats(t, y, x0, x1, list(expected), True) == \
+               approx(expected, rel=1e-12)
+
+def test_metrics_lines_mean_integral():
+    """
+    Unit-test for Mean and Integral of lines sampled irregularly
+
+    Check that they are the exact integrals of the line between the samples,
+    for the whole signal and for a range between samples
+    """
+    rng = np.random.default_rng(3)
+    t = np.cumsum(rng.uniform(0.01, 1.0, 500))
+    y = rng.normal(1, 2, t.size)
+    for x0, x1 in ((-math.inf, math.inf), (t[3] + 0.005, t[400] - 0.005)):
+        expected = polyline_stats(t, y, x0, x1, False)
+        keys = ["mean", "integral"]
+        assert range_stats(t, y, x0, x1, keys, False) == \
+               approx({key: expected[key] for key in keys}, rel=1e-12)
+
+def test_metrics_white_noise():
+    """
+    Unit-test for RMS and Std of white noise drawn with lines
+
+    Step 0: Check that RMS and Std are the RMS and the standard deviation of
+        the samples within 1 %
+    Step 1: Check that RMS of the line between the samples would be about
+        √(2/3) of it: the line is not the signal
+    """
+    rng = np.random.default_rng(4)
+    t = np.arange(100_000) * 1e-3
+    y = rng.normal(0.5, 2.0, t.size)
+    stats = range_stats(t, y, -math.inf, math.inf, ["rms", "std"], False)
+    assert stats == approx({"rms": math.sqrt(np.mean(y * y)),
+                            "std": float(np.std(y))}, rel=0.01)
+    polyline = polyline_stats(t, y, -math.inf, math.inf, False)
+    assert polyline["std"] == pytest.approx(stats["std"] * math.sqrt(2 / 3),
+                                            rel=0.01)
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_metrics_sine(hold):
+    """
+    Unit-test for the metrics over time of a sine of 50 Hz sampled at 1 kHz
+
+    Check that RMS and Std of 5 periods are exactly A/√2 and Mean is 0
+    """
+    amplitude = 3.0
+    t = np.arange(101) * 1e-3
+    y = amplitude * np.sin(2 * np.pi * 50 * t)
+    stats = range_stats(t, y, -math.inf, math.inf, ["mean", "rms", "std"],
+                        hold)
+    assert stats["rms"] == pytest.approx(amplitude / math.sqrt(2), rel=1e-9)
+    assert stats["std"] == pytest.approx(amplitude / math.sqrt(2), rel=1e-9)
+    assert stats["mean"] == pytest.approx(0.0, abs=1e-12)
+
 def test_metrics_constant():
     """
     Unit-test for the metrics of a constant signal sampled irregularly
@@ -184,24 +314,29 @@ def test_metrics_ramp():
     """
     Unit-test for the metrics of a ramp from 0 to 1 drawn with lines
 
-    Step 0: Check the exact metrics of the ramp: Mean is 1/2, RMS is 1/√3
-        (not the trapezoidal estimate), Integral is T/2
-    Step 1: Check that more samples on the same line give the same metrics
+    Step 0: Check the metrics of two samples: Mean is 1/2 and Integral is T/2
+        as of the line, RMS is √(1/2) and Duty is 50 % by the trapezoidal
+        weights of the samples, not 1/√3 and 100 % of the line
+    Step 1: Check that more samples on the same line give the same Mean and
+        Integral, while RMS tends to 1/√3 of the ramp
     Step 2: Check that a part of the ramp gets the interpolated values at its
         ends
     """
     expected = {"min": 0, "max": 1, "p2p": 1, "mean": 0.5,
-                "rms": 1 / math.sqrt(3), "std": 1 / math.sqrt(12),
-                "integral": 1, "t_min": 0, "t_max": 2, "duty": 100}
+                "rms": math.sqrt(0.5), "std": 0.5, "integral": 1,
+                "t_min": 0, "t_max": 2, "duty": 50}
     t, y = arrays([0, 2], [0, 1])
     assert range_stats(t, y, 0, 2, expected) == approx(expected)
-    t, y = arrays([0, 0.5, 1, 2], [0, 0.25, 0.5, 1])
-    assert range_stats(t, y, -10, 10, expected) == approx(expected)
+    t = np.linspace(0, 2, 1001)
+    stats = range_stats(t, t / 2, -10, 10, ["mean", "integral", "rms"])
+    assert stats == approx({"mean": 0.5, "integral": 1,
+                            "rms": 1 / math.sqrt(3)}, rel=1e-5)
 
+    t, y = arrays([0, 0.5, 1, 2], [0, 0.25, 0.5, 1])
     stats = range_stats(t, y, 0.5, 1.5)
     assert stats == approx({
         "min": 0.25, "max": 0.75, "p2p": 0.5, "mean": 0.5,
-        "rms": math.sqrt(13 / 48), "std": 1 / math.sqrt(48),
+        "rms": math.sqrt(9 / 32), "std": math.sqrt(1 / 32),
         "integral": 0.5, "t_min": 0.5, "t_max": 1.5, "changes": 1,
         "duty": 100, "n": 2, "period": 0.5, "period_min": 0.5,
         "period_max": 0.5,
@@ -213,7 +348,9 @@ def test_metrics_step():
 
     Step 0: Check that each value is held until the next sample: the step
         from 0 to 2 at 1 of the range of 3 has Mean 4/3, Duty 2/3
-    Step 1: Check that the same samples drawn with lines differ
+    Step 1: Check that the same samples drawn with lines differ: Mean of the
+        line, Duty of the trapezoidal weights, the zero sample weighs a half
+        of its interval
     Step 2: Check a range starting between samples: the held value at its
         start is a node
     """
@@ -226,7 +363,7 @@ def test_metrics_step():
         "period_min": 1, "period_max": 2,
     })
     stats = range_stats(t, y, 0, 3, ["mean", "integral", "duty"], False)
-    assert stats == approx({"mean": 5 / 3, "integral": 5, "duty": 100})
+    assert stats == approx({"mean": 5 / 3, "integral": 5, "duty": 250 / 3})
 
     stats = range_stats(t, y, 0.5, 2, ["min", "mean", "integral", "duty"],
                         hold=True)
@@ -257,8 +394,9 @@ def test_metrics_square_wave():
     Step 0: Check that Duty is 50 % and Changes is the number of switches
     Step 1: Check that Changes counts the samples after the start of the range
         compared with the previous samples, also before the range
-    Step 2: Check that a line between nodes is zero only if both of its ends
-        are zero
+    Step 2: Check Duty of lines by the trapezoidal weights: a nonzero sample
+        between zero samples weighs half of the intervals at both of its
+        sides, as much as the held value
     """
     t, y = arrays(range(9), [0, 1, 0, 1, 0, 1, 0, 1, 0])
     stats = range_stats(t, y, 0, 8, ["mean", "changes", "duty", "n"], True)
@@ -272,9 +410,14 @@ def test_metrics_square_wave():
 
     t, y = arrays([0, 1, 2, 3], [0, 0, 1, 0])
     assert range_stats(t, y, 0, 3, ["duty"], False) == \
-           approx({"duty": 200 / 3})
+           approx({"duty": 100 / 3})
     assert range_stats(t, y, 0, 3, ["duty"], True) == \
            approx({"duty": 100 / 3})
+    t, y = arrays([0, 1, 2, 4], [1, 0, 0, 3])
+    assert range_stats(t, y, 0, 4, ["duty"], False) == \
+           approx({"duty": 100 * (0.5 + 1) / 4})
+    assert range_stats(t, y, 0, 4, ["duty"], True) == \
+           approx({"duty": 25})
 
 def test_metrics_frames():
     """
@@ -357,9 +500,8 @@ def test_range_stats_metrics():
     """
     assert range_stats(T, Y, 0.0, 30.0, ["rms", "unknown", "min"]) == {
         "min": -1.0,
-        "rms": pytest.approx(math.sqrt((2 * 2 + 2 * 3 + 3 * 3 +
-                                        3 * 3 + 3 * -1 + 1 +
-                                        1 + -1 * 5 + 5 * 5) / 9))
+        "rms": pytest.approx(math.sqrt((5 * 4 + 10 * 9 + 10 * 1 +
+                                        5 * 25) / 30))
     }
     assert not range_stats(T, Y, 0.0, 30.0, [])
     assert list(range_stats(T, Y, 50.0, 60.0, ["max"])) == ["max"]

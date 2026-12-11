@@ -203,17 +203,14 @@ def _cumulative(t: np.ndarray,
                 square: bool) -> np.ndarray:
     """
     Gets the integrals of the curve of the signal ('t', 'y') (or of its square)
-    from t[0] to each sample: held values with 'hold', otherwise lines between
-    the samples. The square of a line is integrated exactly
+    from t[0] to each sample: held values with 'hold', otherwise trapezoids
+    between the samples. The squares are integrated by trapezoids of the
+    squares of the samples as in the statistics, not as the square of a line
     """
     dt = np.diff(t)
-    y0, y1 = y[:-1], y[1:]
-    if hold:
-        pieces = (y0 * y0 if square else y0) * dt
-    elif square:
-        pieces = (y0 * y0 + y0 * y1 + y1 * y1) / 3 * dt
-    else:
-        pieces = (y0 + y1) / 2 * dt
+    values = y * y if square else y
+    v0, v1 = values[:-1], values[1:]
+    pieces = v0 * dt if hold else (v0 + v1) / 2 * dt
     return np.concatenate(([0.0], np.cumsum(pieces)))
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -226,7 +223,10 @@ def _integral_at(t: np.ndarray,
     """
     Gets the integrals of the curve of the signal ('t', 'y') (or of its square)
     from t[0] to each point 'x' in [t[0], t[-1]] by the integrals at the
-    samples 'cumulative'
+    samples 'cumulative'. With lines the square is integrated so that the
+    rest of the piece from 'x' to the next sample is the trapezoid of the
+    squares of the line at 'x' and of the sample: the integral over a window
+    starting at 'x' is the one of the statistics
     """
     idx = np.clip(np.searchsorted(t, x, side="right") - 1, 0, t.size - 1)
     d = x - t[idx]
@@ -238,10 +238,10 @@ def _integral_at(t: np.ndarray,
     slope = np.where(span > 0, (y[nxt] - y0) / np.where(span > 0, span, 1.0),
                      0.0)
     if square:
-        part = y0 * y0 * d + y0 * slope * d * d + slope * slope * d ** 3 / 3
-    else:
-        part = y0 * d + slope * d * d / 2
-    return cumulative[idx] + part
+        start = y0 + slope * d
+        y1 = y[nxt]
+        return cumulative[nxt] - (t[nxt] - x) * (start * start + y1 * y1) / 2
+    return cumulative[idx] + y0 * d + slope * d * d / 2
 
 def _window_mean(t: np.ndarray,
                  y: np.ndarray,

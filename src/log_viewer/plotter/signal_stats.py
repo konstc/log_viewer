@@ -5,11 +5,16 @@ ascending order and sample values 'y'. Samples are looked up by binary search,
 so the functions take logarithmic time plus the time of the statistics of the
 selected samples.
 
-The statistics of a range of the X axis are computed for the curve drawn on
-the plot: the value of a sample is held until the next sample ("steps"
-drawstyle) or linearly interpolated between the samples ("lines"), the values
-at the ends of the range are the values of the curve there. The metrics over
-time are exact integrals of this curve
+The statistics of a range of the X axis are computed for the nodes of the
+curve drawn on the plot: the samples inside the range and the values of the
+curve at its ends. The value of a sample is held until the next sample
+("steps" drawstyle) or linearly interpolated between the samples ("lines").
+The metrics over time weigh the values of the nodes by time, the weights sum
+to the length of the range T. With held values a node weighs the time until
+the next node. With lines a node weighs half of the intervals at both of its
+sides (trapezoidal weights): the line only connects the samples and is not
+the signal, so the squares of the samples are weighed rather than the square
+of the line, which would underestimate RMS of noisy signals
 """
 
 from dataclasses import dataclass
@@ -80,20 +85,30 @@ class Segment: # pylint: disable=too-many-instance-attributes
         return self.x1 - self.x0
 
     @cached_property
-    def integrals(self) -> tuple[float, float]:
+    def weights(self) -> np.ndarray:
         """
-        Gets the exact integrals of the drawn curve and of its square over the
-        range: ∫y dt and ∫y² dt
+        Gets the weights of the nodes over time, they sum to the length of
+        the range T. With 'hold' a node weighs the time until the next node
+        (the last node weighs 0), otherwise half of the intervals at both of
+        its sides (trapezoidal weights)
         """
         dt = np.diff(self.node_t)
+        weights = np.zeros(self.node_t.size)
         if self.hold:
-            held = self.node_y[:-1]
-            return float(np.dot(held, dt)), float(np.dot(held * held, dt))
-        y0, y1 = self.node_y[:-1], self.node_y[1:]
-        # The square of a linear piece is a parabola: the trapezoidal rule
-        # would overestimate its integral
-        return (float(np.dot(dt, y0 + y1)) / 2,
-                float(np.dot(dt, y0 * y0 + y0 * y1 + y1 * y1)) / 3)
+            weights[:-1] = dt
+        else:
+            weights[:-1] += dt / 2
+            weights[1:] += dt / 2
+        return weights
+
+    @cached_property
+    def integrals(self) -> tuple[float, float]:
+        """
+        Gets the integrals of the signal and of its square over the range by
+        the weights of the nodes: Σw·y and Σw·y²
+        """
+        weighted = self.weights * self.node_y
+        return float(np.sum(weighted)), float(np.dot(weighted, self.node_y))
 
 def _empty_segment(hold: bool) -> Segment:
     """
@@ -237,11 +252,7 @@ def _changes(seg: Segment) -> float:
 def _duty(seg: Segment) -> float:
     if not _over_time(seg):
         return np.nan
-    nonzero = seg.node_y[:-1] != 0
-    if not seg.hold:
-        # A line between nodes is zero only if both of its ends are zero
-        nonzero |= seg.node_y[1:] != 0
-    return 100.0 * float(np.dot(np.diff(seg.node_t), nonzero)) / seg.duration
+    return 100.0 * float(np.dot(seg.weights, seg.node_y != 0)) / seg.duration
 
 def _count(seg: Segment) -> float:
     return float(seg.t.size)
