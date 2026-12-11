@@ -11,6 +11,7 @@ import pandas as pd
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
+from .distribution_window import DistributionOptions, DistributionWindow
 from .exceptions import PlotterInvalidData
 from .signal_info import SignalInfo, format_value
 from .signal_panel import PanelOptions, PanelSignal, SignalPanel
@@ -141,6 +142,10 @@ class PlotWindow(QWidget):
         super().__init__()
 
         self._signal_info = signal_info or {}
+        self._distribution_options = DistributionOptions(hold, time_unit,
+                                                         plotstyle)
+        # The window of the distribution of the selected signal if it is open
+        self.distribution: DistributionWindow | None = None
 
         plt.style.use(plotstyle)
 
@@ -181,6 +186,8 @@ class PlotWindow(QWidget):
                                       cursor_color=cursor_color,
                                       x_bounds=self.__x_bounds(),
                                       panel_visible=panel_visible,
+                                      # Spectra have no distribution
+                                      distribution=not spectrum,
                                       save_figure=self.save_figure,
                                       parent=self)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -201,6 +208,7 @@ class PlotWindow(QWidget):
         self.__connect_panel()
 
         self.setWindowTitle(title)
+        self.__fit_toolbar()
         self.show()
 
     @property
@@ -291,6 +299,20 @@ class PlotWindow(QWidget):
                                for plot in plots])
         return signals
 
+    def __fit_toolbar(self) -> None:
+        """
+        Sets the default size of the window wide enough for the whole
+        toolbar: Qt limits the default size to 2/3 of the screen, which hides
+        the last buttons of the toolbar. The window stays within the
+        available width of the screen
+        """
+        self.adjustSize()
+        margins = self.verticalLayout.contentsMargins()
+        toolbar = self.toolbar.sizeHint().width() + margins.left() + \
+                  margins.right()
+        available = self.screen().availableGeometry().width()
+        self.resize(min(max(self.width(), toolbar), available), self.height())
+
     def __x_bounds(self) -> tuple[float, float]:
         """
         Gets the range of the data on the X axis: from the first sample to
@@ -317,7 +339,9 @@ class PlotWindow(QWidget):
         selected signal on the plot
         """
         self.toolbar.cursors_changed.connect(self.panel.set_cursors)
+        self.toolbar.cursors_changed.connect(self.__cursors_changed)
         self.toolbar.panel_toggled.connect(self.__panel_toggled)
+        self.toolbar.distribution_toggled.connect(self.__distribution_toggled)
         self.panel.selection_changed.connect(self.__signal_selected)
         self.panel.metrics_changed.connect(self.__emit_panel_settings)
         if self.panel.selected is not None:
@@ -362,6 +386,22 @@ class PlotWindow(QWidget):
         """
         self.__highlight(index)
         self.toolbar.set_snap_points(self.signals[index].t)
+        if self.distribution is not None:
+            self.distribution.set_signal(index)
+
+    @pyqtSlot(float, float, int, bool)
+    def __cursors_changed(self,
+                          pos1: float,
+                          pos2: float,
+                          _active: int,
+                          dragging: bool) -> None:
+        """
+        Passes the positions of the cursors to the distribution window
+
+        Slot for processing "cursors_changed" signal from self.toolbar
+        """
+        if self.distribution is not None:
+            self.distribution.set_cursors(pos1, pos2, dragging)
 
     def __view_changed(self, _ax) -> None:
         """
@@ -374,11 +414,15 @@ class PlotWindow(QWidget):
     @pyqtSlot()
     def __update_view(self) -> None:
         """
-        Updates the statistics of the visible range in the panel
+        Updates the statistics of the visible range in the panel and the
+        distribution window
 
         Slot for processing "timeout" signal from self._view_timer
         """
-        self.panel.set_view_range(*self.canvas.figure.axes[0].get_xlim())
+        view = self.canvas.figure.axes[0].get_xlim()
+        self.panel.set_view_range(*view)
+        if self.distribution is not None:
+            self.distribution.set_view_range(*view)
 
     @pyqtSlot(bool)
     def __panel_toggled(self, visible: bool) -> None:
@@ -389,6 +433,35 @@ class PlotWindow(QWidget):
         """
         self.panel.setVisible(visible)
         self.__emit_panel_settings()
+
+    @pyqtSlot(bool)
+    def __distribution_toggled(self, shown: bool) -> None:
+        """
+        Opens the distribution window of the selected signal or closes it
+
+        Slot for processing "distribution_toggled" signal from self.toolbar
+        """
+        if shown and self.distribution is None:
+            self.distribution = DistributionWindow(
+                self.signals, self._distribution_options,
+                index=self.panel.selected,
+                view=self.canvas.figure.axes[0].get_xlim(),
+                cursors=self.panel.cursors, parent=self
+            )
+            self.distribution.closed.connect(self.__distribution_closed)
+            self.distribution.show()
+        elif not shown and self.distribution is not None:
+            self.distribution.close()
+
+    @pyqtSlot()
+    def __distribution_closed(self) -> None:
+        """
+        Forgets the closed distribution window and unchecks its button
+
+        Slot for processing "closed" signal from self.distribution
+        """
+        self.distribution = None
+        self.toolbar.set_distribution_checked(False)
 
     @pyqtSlot()
     def __emit_panel_settings(self) -> None:
@@ -401,6 +474,8 @@ class PlotWindow(QWidget):
     def closeEvent(self, _) -> None:
         """
         Overriden closeEvent() from QWidget for emitting closed() signal
-        with window title
+        with window title. The distribution window is closed with it
         """
+        if self.distribution is not None:
+            self.distribution.close()
         self.closed.emit(self.windowTitle())

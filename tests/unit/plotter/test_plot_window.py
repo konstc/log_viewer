@@ -150,6 +150,28 @@ def test_plot_window_unknown_drawstyle(setup_plot_list):
     with pytest.raises(ValueError):
         PlotWindow(setup_plot_list, "Test PlotWindow", drawstyle="auto")
 
+def test_plot_window_default_width(setup_plot_df, qtbot):
+    """
+    Unit-test for the default width of PlotWindow
+
+    Check that the window is wide enough for the whole toolbar, all of its
+    buttons are shown, if the screen is wide enough for it, otherwise the
+    window is as wide as the screen
+    """
+    pwin = PlotWindow([[setup_plot_df]], "Test PlotWindow")
+    try:
+        qtbot.waitExposed(pwin)
+        margins = pwin.verticalLayout.contentsMargins()
+        needed = pwin.toolbar.sizeHint().width() + margins.left() + \
+                 margins.right()
+        available = pwin.screen().availableGeometry().width()
+        assert pwin.width() >= min(needed, available)
+        if needed <= available:
+            assert all(pwin.toolbar.widgetForAction(action).isVisible()
+                       for action in pwin.toolbar.actions() if action.text())
+    finally:
+        pwin.close()
+
 def units_plot_set() -> list[list[pd.DataFrame]]:
     """
     Gets a plot set of signals with the same units on the 1st axes, with

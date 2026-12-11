@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 # modules under test
-from plotter import FUNCTIONS, ExpressionError, evaluate, parse
+from plotter import FUNCTIONS, ExpressionError, evaluate, parse, range_stats
 from plotter.expression import MAX_DEPTH, MAX_LENGTH, MAX_REFS
 
 @pytest.mark.parametrize("text, refs", [
@@ -422,7 +422,8 @@ def test_evaluate_mrms():
 
     Step 0: Check that the moving RMS of a sine of amplitude A over its
         period is A/√2 within 1 %
-    Step 1: Check the exact RMS of a line and of held values
+    Step 1: Check the RMS of two samples of lines by the trapezoid of their
+        squares (not the square of the line) and the exact RMS of held values
     """
     t = np.arange(0, 5, 0.01)
     sine = signal(t, 3 * np.sin(2 * np.pi * t))
@@ -431,10 +432,28 @@ def test_evaluate_mrms():
         assert np.allclose(values[t >= 1], 3 / math.sqrt(2), rtol=0.01)
 
     line = signal([0, 1], [0, 3])
-    assert_signal(compute("mrms({x}, 1)", line), [0, 1], [0, math.sqrt(3)])
+    assert_signal(compute("mrms({x}, 1)", line), [0, 1], [0, math.sqrt(4.5)])
     held = signal([0, 1, 2], [-2, 1, 5])
     assert_signal(compute("mrms({x}, 2)", held, hold=True), [0, 1, 2],
                   [2, 2, math.sqrt(2.5)])
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_evaluate_mrms_as_statistics(hold):
+    """
+    Unit-test for mrms() of a signal sampled irregularly
+
+    Check that the moving RMS at each sample after the first one is RMS of
+    the statistics over the same window [tᵢ − T, tᵢ] clipped to the signal,
+    also when the window starts between the samples
+    """
+    rng = np.random.default_rng(5)
+    t = np.cumsum(rng.uniform(0.01, 0.2, 300))
+    noise = signal(t, rng.normal(1, 2, t.size))
+    width = 0.7
+    out_t, out_y = compute(f"mrms({{x}}, {width})", noise, hold=hold)
+    expected = [range_stats(*noise, x - width, x, ["rms"], hold)["rms"]
+                for x in out_t[1:]]
+    assert np.allclose(out_y[1:], expected, rtol=1e-9)
 
 def test_evaluate_lpf():
     """

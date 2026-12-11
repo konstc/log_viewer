@@ -5,11 +5,20 @@ ascending order and sample values 'y'. Samples are looked up by binary search,
 so the functions take logarithmic time plus the time of the statistics of the
 selected samples.
 
-The statistics of a range of the X axis are computed for the curve drawn on
-the plot: the value of a sample is held until the next sample ("steps"
-drawstyle) or linearly interpolated between the samples ("lines"), the values
-at the ends of the range are the values of the curve there. The metrics over
-time are exact integrals of this curve
+The statistics of a range of the X axis are computed for the nodes of the
+curve drawn on the plot: the samples inside the range and the values of the
+curve at its ends. The value of a sample is held until the next sample
+("steps" drawstyle) or linearly interpolated between the samples ("lines").
+The metrics over time weigh the values of the nodes by time, the weights sum
+to the length of the range T. With held values a node weighs the time until
+the next node. With lines a node weighs half of the intervals at both of its
+sides (trapezoidal weights): the line only connects the samples and is not
+the signal, so the squares of the samples are weighed rather than the square
+of the line, which would underestimate RMS of noisy signals.
+
+The distribution of the values over time (the quantiles, the time in bins of
+values or in distinct states) is built from the same weights by sorting the
+nodes once per segment
 """
 
 from dataclasses import dataclass
@@ -18,6 +27,10 @@ from functools import cached_property
 from typing import Callable, Iterable
 
 import numpy as np
+
+# Shares of time differing by less than this part are equal for the
+# quantiles: the times are rounded, e.g. 0.15 − 0.1 < 0.2 − 0.15
+SHARE_TOLERANCE = 1e-9
 
 def value_at(t: np.ndarray, y: np.ndarray, x: float, hold: bool) -> float:
     """
@@ -80,20 +93,121 @@ class Segment: # pylint: disable=too-many-instance-attributes
         return self.x1 - self.x0
 
     @cached_property
-    def integrals(self) -> tuple[float, float]:
+    def weights(self) -> np.ndarray:
         """
-        Gets the exact integrals of the drawn curve and of its square over the
-        range: ∫y dt and ∫y² dt
+        Gets the weights of the nodes over time, they sum to the length of
+        the range T. With 'hold' a node weighs the time until the next node
+        (the last node weighs 0), otherwise half of the intervals at both of
+        its sides (trapezoidal weights)
         """
         dt = np.diff(self.node_t)
+        weights = np.zeros(self.node_t.size)
         if self.hold:
-            held = self.node_y[:-1]
-            return float(np.dot(held, dt)), float(np.dot(held * held, dt))
-        y0, y1 = self.node_y[:-1], self.node_y[1:]
-        # The square of a linear piece is a parabola: the trapezoidal rule
-        # would overestimate its integral
-        return (float(np.dot(dt, y0 + y1)) / 2,
-                float(np.dot(dt, y0 * y0 + y0 * y1 + y1 * y1)) / 3)
+            weights[:-1] = dt
+        else:
+            weights[:-1] += dt / 2
+            weights[1:] += dt / 2
+        return weights
+
+    @cached_property
+    def integrals(self) -> tuple[float, float]:
+        """
+        Gets the integrals of the signal and of its square over the range by
+        the weights of the nodes: Σw·y and Σw·y²
+        """
+        weighted = self.weights * self.node_y
+        return float(np.sum(weighted)), float(np.dot(weighted, self.node_y))
+
+    @cached_property
+    def sorted_nodes(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Gets the values of the nodes with a positive weight in ascending
+        order and their weights. Empty arrays for an empty range and a range
+        of zero length
+        """
+        return _sorted_by_value(self.node_y, self.weights)
+
+    @cached_property
+    def distribution(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Gets the distribution of the values over time: the values of the
+        nodes with a positive weight in ascending order and the cumulative
+        sums of their weights, i.e. the time with a value at or below each of
+        them (the last sum is T). Empty arrays for an empty range and a range
+        of zero length
+        """
+        values, weights = self.sorted_nodes
+        return values, np.cumsum(weights)
+
+def _sorted_by_value(values: np.ndarray,
+                     weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Gets the 'values' with positive 'weights' and their weights in ascending
+    order of the values
+    """
+    positive = weights > 0
+    values, weights = values[positive], weights[positive]
+    order = np.argsort(values, kind="stable")
+    return values[order], weights[order]
+
+def quantile(seg: Segment, q: float) -> float:
+    """
+    Gets the quantile 'q' in (0, 1] of the values of 'seg' over time: the
+    smallest value v such that the share of the time with a value ≤ v is at
+    least 'q' (the inverted CDF weighted by time). NaN for an empty range and
+    a range of zero length
+    """
+    values, cumulative = seg.distribution
+    if values.size == 0:
+        return np.nan
+    target = q * cumulative[-1] * (1 - SHARE_TOLERANCE)
+    idx = int(np.searchsorted(cumulative, target, side="left"))
+    return float(values[min(idx, values.size - 1)])
+
+def time_at_or_below(seg: Segment, levels: np.ndarray) -> np.ndarray:
+    """
+    Gets the time of 'seg' with a value ≤ each of 'levels' (the CDF of the
+    values times T). Zeros for an empty range and a range of zero length
+    """
+    values, cumulative = seg.distribution
+    below = np.concatenate(([0.0], cumulative))
+    return below[np.searchsorted(values, levels, side="right")]
+
+def time_histogram(seg: Segment, edges: np.ndarray) -> np.ndarray:
+    """
+    Gets the time of 'seg' with a value in each bin [edges[i], edges[i + 1])
+    of the ascending 'edges', the last bin includes its right edge, as
+    np.histogram() weighted by time. The values out of the edges are not
+    counted. Zeros for an empty range and a range of zero length. The
+    weights are summed by bins, so the time of a bin has no rounding errors
+    of the other bins
+    """
+    edges = np.asarray(edges, dtype=np.float64)
+    if edges.size < 2:
+        return np.zeros(0)
+    values, weights = seg.sorted_nodes
+    # The nodes of bin i are values[idx[i]:idx[i + 1]]
+    idx = np.searchsorted(values, edges, side="left")
+    idx[-1] = np.searchsorted(values, edges[-1], side="right")
+    starts, stops = idx[:-1], idx[1:]
+    # Sums of the pairs of indices (start, stop), the stop of the last node
+    # is the appended zero
+    sums = np.add.reduceat(np.append(weights, 0.0),
+                           np.column_stack((starts, stops)).ravel())[::2]
+    # reduceat() of an empty bin gives the weight at its start
+    return np.where(stops > starts, sums, 0.0)
+
+def time_in_states(seg: Segment) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Gets the distinct values of 'seg' in ascending order and the time of
+    each of them. Empty arrays for an empty range and a range of zero length
+    """
+    values, cumulative = seg.distribution
+    if values.size == 0:
+        return values, cumulative
+    # The last node of each value
+    ends = np.append(np.flatnonzero(np.diff(values) != 0), values.size - 1)
+    return values[ends], np.diff(cumulative[ends], prepend=0.0)
 
 def _empty_segment(hold: bool) -> Segment:
     """
@@ -152,7 +266,7 @@ class MetricKind(str, Enum):
         return self.value
 
 # Groups of the metrics in the order they are shown
-METRIC_GROUPS = ("Level", "Extremes", "States", "Frames")
+METRIC_GROUPS = ("Level", "Distribution", "Extremes", "States", "Frames")
 
 @dataclass(frozen=True)
 class Metric: # pylint: disable=too-many-instance-attributes
@@ -219,6 +333,15 @@ def _std(seg: Segment) -> float:
 def _integral(seg: Segment) -> float:
     return seg.integrals[0] if _over_time(seg) else np.nan
 
+def _median(seg: Segment) -> float:
+    return quantile(seg, 0.5)
+
+def _p5(seg: Segment) -> float:
+    return quantile(seg, 0.05)
+
+def _p95(seg: Segment) -> float:
+    return quantile(seg, 0.95)
+
 def _t_min(seg: Segment) -> float:
     return np.nan if seg.empty else float(seg.node_t[np.argmin(seg.node_y)])
 
@@ -237,11 +360,7 @@ def _changes(seg: Segment) -> float:
 def _duty(seg: Segment) -> float:
     if not _over_time(seg):
         return np.nan
-    nonzero = seg.node_y[:-1] != 0
-    if not seg.hold:
-        # A line between nodes is zero only if both of its ends are zero
-        nonzero |= seg.node_y[1:] != 0
-    return 100.0 * float(np.dot(np.diff(seg.node_t), nonzero)) / seg.duration
+    return 100.0 * float(np.dot(seg.weights, seg.node_y != 0)) / seg.duration
 
 def _count(seg: Segment) -> float:
     return float(seg.t.size)
@@ -261,6 +380,12 @@ def _period_max(seg: Segment) -> float:
         return np.nan
     return float(np.max(np.diff(seg.t)))
 
+def _jitter(seg: Segment) -> float:
+    # The deviation of a single distance makes no sense
+    if not _over_time(seg) or seg.t.size < 3:
+        return np.nan
+    return float(np.std(np.diff(seg.t)))
+
 # Registry of metrics in the order they are shown
 METRICS: tuple[Metric, ...] = (
     Metric("min", "Min", _min, MetricKind.VALUE, "Level",
@@ -279,6 +404,12 @@ METRICS: tuple[Metric, ...] = (
            "Standard deviation (AC RMS): √(RMS² − Mean²)"),
     Metric("integral", "Integral", _integral, MetricKind.INTEGRAL, "Level",
            "Integral over the range: ∫y dt"),
+    Metric("median", "Median", _median, MetricKind.VALUE, "Distribution",
+           "Half of the time the value is not greater"),
+    Metric("p5", "P5", _p5, MetricKind.VALUE, "Distribution",
+           "5 % of the time the value is not greater"),
+    Metric("p95", "P95", _p95, MetricKind.VALUE, "Distribution",
+           "95 % of the time the value is not greater"),
     Metric("t_min", "t(Min)", _t_min, MetricKind.X, "Extremes",
            "Position of the first minimum on the X axis", spectrum=True,
            spectrum_title="f(Min)"),
@@ -299,6 +430,9 @@ METRICS: tuple[Metric, ...] = (
     Metric("period_max", "Period max", _period_max, MetricKind.X, "Frames",
            "Longest distance between neighbouring samples, e.g. a dropped "
            "frame"),
+    Metric("jitter", "Jitter", _jitter, MetricKind.X, "Frames",
+           "Standard deviation of the distances between neighbouring "
+           "samples"),
 )
 
 METRICS_BY_KEY = {metric.key: metric for metric in METRICS}

@@ -22,6 +22,10 @@ from .signal_info import SignalInfo, format_frequency, format_number, \
 from .spectrum import SpectrumInfo, SpectrumOptions, amplitude_spectrum
 from .signal_stats import DEFAULT_METRICS, METRIC_GROUPS, METRICS, \
                           METRICS_BY_KEY, Metric, MetricKind, Segment, \
-                          known_metrics, range_stats, segment, value_at
+                          known_metrics, quantile, range_stats, segment, \
+                          time_at_or_below, time_histogram, time_in_states, \
+                          value_at
 from .signal_panel import PanelOptions, PanelSignal, SignalPanel
+from .distribution_window import DistributionOptions, DistributionWindow, \
+                                  Histogram
 from .plot_window import PlotWindow
