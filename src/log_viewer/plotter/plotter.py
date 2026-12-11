@@ -5,17 +5,22 @@ import enum
 import logging
 import os
 import tempfile
-from typing import Literal
+from typing import Iterable, Literal
 
 import can
 import cantools
 import numpy
 import pandas as pd
 
+from .computed import ComputedChannel, Resolution, resolve
 from .exceptions import PlotterInitError, PlotterPlotError
+from .expression import ExpressionError, evaluate
 from .plot_window import PlotWindow, series_arrays
-from .signal_info import SignalInfo
+from .signal_info import SignalInfo, format_time
 from .spectrum import SpectrumOptions, amplitude_spectrum, describe
+
+# A signal: sample times and values
+Signal = tuple[numpy.ndarray, numpy.ndarray]
 
 class LogOpenProgress(enum.Enum):
     """
@@ -26,6 +31,7 @@ class LogOpenProgress(enum.Enum):
     OPEN_IN_PROGRESS = enum.auto()
     OPEN_FAILED = enum.auto()
 
+# pylint: disable-next=too-many-instance-attributes
 class BasePlotter(ABC):
     """
     Abstract base plotter
@@ -51,6 +57,12 @@ class BasePlotter(ABC):
         self._df = pd.DataFrame()
         self._timestamp = self.TIMESTAMP_DEFAULT
         self._time_unit = self.TIME_UNIT
+        self._computed: list[ComputedChannel] = []
+        # Computed channels resolved against the signals of the file
+        self._resolved: dict[str, Resolution] = {}
+        # Signals of computed channels or their errors by (name, hold)
+        self._cache: dict[tuple[str, bool], Signal | ExpressionError] = {}
+        self._skipped: list[tuple[str, str]] = []
 
     @property
     def time_unit(self) -> str | None:
@@ -64,14 +76,41 @@ class BasePlotter(ABC):
     @property
     def plot_vars(self) -> list[str]:
         """
-        Returns a list of plot vars labels
+        Returns a list of plot vars labels: the signals of the file and the
+        available computed channels
         """
         if self._opened:
-            pvars = list(self._df)
-            if self._timestamp in pvars:
-                pvars.remove(self._timestamp)
-            return pvars
+            return self._source_vars() + [
+                channel.name for channel in self._computed
+                if self.is_computed(channel.name)
+            ]
         return []
+
+    def _source_vars(self) -> list[str]:
+        """
+        Returns the names of the signals of the opened file
+        """
+        pvars = list(self._df)
+        if self._timestamp in pvars:
+            pvars.remove(self._timestamp)
+        return pvars
+
+    @property
+    def source_vars(self) -> list[str]:
+        """
+        Returns the names of the signals of the opened file without the
+        computed channels, [] if the file is not opened
+        """
+        return self._source_vars() if self._opened else []
+
+    @property
+    def skipped(self) -> list[tuple[str, str]]:
+        """
+        Returns the plot vars skipped by the last plot() and the reasons:
+        computed channels which cannot be computed and signals without a
+        spectrum
+        """
+        return list(self._skipped)
 
     @property
     def is_opened(self) -> bool:
@@ -80,12 +119,163 @@ class BasePlotter(ABC):
         """
         return self._opened
 
-    def signal_info(self, var: str) -> SignalInfo: # pylint: disable=unused-argument
+    def signal_info(self, var: str) -> SignalInfo:
         """
         Returns the metadata (unit, comment, value table) of the plot var
-        'var'. Plotters without metadata return an empty SignalInfo
+        'var'. A computed channel has its unit and the comment "= <expression>"
+        followed by its description. Signals of the plotters without metadata
+        have an empty SignalInfo
+        """
+        if self.is_computed(var):
+            channel = self._resolved[var].channel
+            comment = "= " + channel.expression
+            if channel.description:
+                comment += "\n" + channel.description
+            return SignalInfo(unit=channel.unit or None, comment=comment)
+        return self._source_info(var)
+
+    def _source_info(self, var: str) -> SignalInfo: # pylint: disable=unused-argument
+        """
+        Returns the metadata of the signal 'var' of the file. Plotters without
+        metadata return an empty SignalInfo
         """
         return SignalInfo()
+
+    def is_computed(self, var: str) -> bool:
+        """
+        Checks that 'var' is an available computed channel
+        """
+        resolution = self._resolved.get(var)
+        return resolution is not None and resolution.error is None
+
+    def set_computed(
+            self,
+            channels: Iterable[ComputedChannel]
+    ) -> dict[str, str | None]:
+        """
+        Sets the computed channels and resolves them against the signals of
+        the opened file: it is called after the opening. Returns the status
+        of each channel by its name: None if it is available, otherwise why
+        it is not. A channel named as a signal of the file is unavailable:
+        the signal of the file is plotted
+        """
+        self._computed = list(channels)
+        self._resolved = self.resolve_computed(self._computed)
+        self._cache = {}
+        statuses = {name: resolution.error
+                    for name, resolution in self._resolved.items()}
+        for name, error in statuses.items():
+            if error is not None:
+                logging.info("Computed channel %s is unavailable: %s", name,
+                             error)
+        return statuses
+
+    def resolve_computed(
+            self,
+            channels: Iterable[ComputedChannel]
+    ) -> dict[str, Resolution]:
+        """
+        Resolves the computed 'channels' against the signals of the opened
+        file without setting them (see computed.resolve()). The name of the
+        timestamp column is reserved
+        """
+        return resolve(channels, self.source_vars, reserved=[self._timestamp])
+
+    def holds(self, drawstyle: str) -> bool:
+        """
+        Checks that the values are held between the samples with 'drawstyle':
+        "steps", "lines" or "auto" for DEFAULT_DRAWSTYLE of the plotter
+        """
+        if drawstyle == "auto":
+            drawstyle = self.DEFAULT_DRAWSTYLE
+        return drawstyle == "steps"
+
+    def __compute(self,
+                  name: str,
+                  hold: bool,
+                  resolved: dict[str, Resolution],
+                  cache: dict) -> Signal:
+        """
+        Gets the signal of the available computed channel 'name' of 'resolved'
+        with 'hold': the channels it depends on are computed first. The
+        signals and errors are kept in 'cache' by (name, hold). Raises
+        ExpressionError if it cannot be computed
+        """
+        needed = {name}
+        stack = [name]
+        while stack:
+            for dep in resolved[stack.pop()].deps:
+                if dep not in needed:
+                    needed.add(dep)
+                    stack.append(dep)
+        # Available channels are resolved in the order of computation
+        for current, resolution in resolved.items():
+            if current not in needed or (current, hold) in cache:
+                continue
+            signals = {}
+            try:
+                for ref in resolution.refs:
+                    if ref in signals:
+                        continue
+                    if ref in resolution.deps:
+                        signals[ref] = self.__cached(ref, hold, cache)
+                    else:
+                        signals[ref] = series_arrays(self._get_series(ref))
+                cache[(current, hold)] = evaluate(
+                    resolution.expression,
+                    [signals[ref] for ref in resolution.refs], hold
+                )
+            except ExpressionError as err:
+                cache[(current, hold)] = err
+        return self.__cached(name, hold, cache)
+
+    @staticmethod
+    def __cached(name: str, hold: bool, cache: dict) -> Signal:
+        """
+        Gets the computed signal of 'name' from 'cache', raises its error
+        """
+        result = cache[(name, hold)]
+        if isinstance(result, ExpressionError):
+            raise ExpressionError(result.message, result.offset)
+        return result
+
+    def _series(self, var: str, hold: bool) -> pd.DataFrame:
+        """
+        Returns a DataFrame with timestamp and 'var' columns: the samples of
+        a signal of the file without NaN values or the computed channel with
+        'hold' (values held between the samples or interpolated). Raises
+        ExpressionError if the computed channel cannot be computed
+        """
+        if not self.is_computed(var):
+            return self._get_series(var)
+        t, y = self.__compute(var, hold, self._resolved, self._cache)
+        return pd.DataFrame({self._timestamp: t, var: y})
+
+    def preview(self,
+                channel: ComputedChannel,
+                hold: bool,
+                channels: Iterable[ComputedChannel] | None = None) -> str:
+        """
+        Computes the computed 'channel' (maybe not set yet) with 'hold'. It
+        may refer to the other computed 'channels', to the set ones if None:
+        a channel with its name is replaced. Returns the number of samples and
+        the time range or the error
+        """
+        if not self._opened:
+            return "Error: no file opened"
+        channels = [other for other in
+                    (self._computed if channels is None else channels)
+                    if other.name != channel.name] + [channel]
+        resolved = self.resolve_computed(channels)
+        error = resolved[channel.name].error
+        if error is not None:
+            return "Error: " + error
+        try:
+            t, _ = self.__compute(channel.name, hold, resolved, {})
+        except ExpressionError as err:
+            return "Error: " + err.message
+        return f"{t.size} samples from {format_time(t[0], self.time_unit)} " \
+               f"to {format_time(t[-1], self.time_unit)}"
 
     @abstractmethod
     def open(self) -> LogOpenProgress:
@@ -101,13 +291,13 @@ class BasePlotter(ABC):
         """
         return self._df.filter([self._timestamp, var]).dropna(subset=var)
 
-    def _plot_series(self, var: str) -> pd.DataFrame:
+    def _plot_series(self, var: str, hold: bool) -> pd.DataFrame:
         """
-        Returns the series of 'var' plotted over time: the timestamp column
-        is TIME_COLUMN if the timestamps are in seconds, the label of the X
-        axis. Otherwise it keeps its name
+        Returns the series of 'var' plotted over time with 'hold': the
+        timestamp column is TIME_COLUMN if the timestamps are in seconds, the
+        label of the X axis. Otherwise it keeps its name
         """
-        series = self._get_series(var)
+        series = self._series(var, hold)
         if self.time_unit == "s":
             series = series.rename(columns={self._timestamp: self.TIME_COLUMN})
         return series
@@ -130,9 +320,10 @@ class BasePlotter(ABC):
         unit of the amplitude ("dB" for the dB scale) and the comment of the
         signal followed by the description of the spectrum. Irregular samples
         are resampled with 'hold'. Raises ValueError if the spectrum cannot be
-        computed: less than two samples or zero duration
+        computed: less than two samples, zero duration or a computed channel
+        which cannot be computed
         """
-        t, y = series_arrays(self._get_series(var))
+        t, y = series_arrays(self._series(var, hold))
         freqs, values, info = amplitude_spectrum(t, y, hold, options)
         signal = self.signal_info(var)
         description = describe(info, signal.unit, self.time_unit)
@@ -165,7 +356,8 @@ class BasePlotter(ABC):
 
         :param spectrum: Amplitude spectra of the signals are plotted. Signals
             without a spectrum (less than two samples or zero duration) are
-            skipped
+            skipped, as well as computed channels which cannot be computed.
+            The skipped signals are kept in 'skipped'
         :param drawstyle: "steps", "lines" or "auto" for DEFAULT_DRAWSTYLE of
             the plotter. Spectrum is always drawn with lines, but irregularly
             sampled signals are resampled for it as their curves of this
@@ -180,11 +372,12 @@ class BasePlotter(ABC):
         if not self._opened:
             raise PlotterPlotError
 
+        hold = self.holds(drawstyle)
         if drawstyle == "auto":
             drawstyle = self.DEFAULT_DRAWSTYLE
-        hold = drawstyle == "steps"
         options = spectrum_options or SpectrumOptions()
 
+        self._skipped = []
         signal_info = {}
         plot_set = []
         for pvars in vars_set:
@@ -192,15 +385,18 @@ class BasePlotter(ABC):
                 raise PlotterPlotError
             plots = []
             for var in pvars:
-                if not spectrum:
-                    plots.append(self._plot_series(var))
-                    signal_info[var] = self.signal_info(var)
-                    continue
                 try:
-                    frame, signal_info[var] = self._spectrum(var, hold,
-                                                             options)
+                    if spectrum:
+                        frame, signal_info[var] = self._spectrum(var, hold,
+                                                                 options)
+                    else:
+                        frame = self._plot_series(var, hold)
+                        signal_info[var] = self.signal_info(var)
                 except ValueError as err:
-                    logging.warning("Spectrum of %s is skipped: %s", var, err)
+                    logging.warning("%s of %s is skipped: %s",
+                                    "Spectrum" if spectrum else "Plot", var,
+                                    err)
+                    self._skipped.append((var, str(err)))
                     continue
                 plots.append(frame)
             if plots:
@@ -461,18 +657,15 @@ class J1939DumpPlotter(BasePlotter):
         """
         return self._processed
 
-    @property
-    def plot_vars(self) -> list[str]:
+    def _source_vars(self) -> list[str]:
         """
-        Returns a list of plot vars labels
+        Returns the names of the decoded signals
         """
-        if self._opened:
-            return list(self._vars)
-        return []
+        return list(self._vars)
 
-    def signal_info(self, var: str) -> SignalInfo:
+    def _source_info(self, var: str) -> SignalInfo:
         """
-        Returns the metadata of the plot var 'var' from the database
+        Returns the metadata of the decoded signal 'var' from the database
         """
         if var not in self._vars:
             return SignalInfo()

@@ -6,28 +6,20 @@
 
 import logging
 import os
-from functools import lru_cache
-from math import ceil
-from typing import TYPE_CHECKING
 
 from jsonschema import validate
-from PyQt6.QtCore import pyqtSlot, Qt, QEvent, QItemSelection, \
-                         QItemSelectionModel, QMimeData, QRectF, QSize, QTimer
+from PyQt6.QtCore import pyqtSlot, Qt, QEvent, QItemSelectionModel, \
+                         QMimeData, QTimer
 from PyQt6.QtGui import QAction, QColor, QDropEvent, QIcon, QKeySequence, \
-                        QPixmap, QShortcut, QTextDocument
-from PyQt6.QtWidgets import QDialog, QFileDialog, QLabel, QListWidget, \
-                            QListWidgetItem, QMainWindow, QMessageBox, \
-                            QStyledItemDelegate, QStyle, QStyleOptionViewItem
+                        QPixmap, QShortcut
+from PyQt6.QtWidgets import QDialog, QFileDialog, QLabel, QMainWindow, \
+                            QMessageBox
 
 from generated_ui import Ui_MainWindow
+from plot_items import PlotItemDelegate, PlotItemList, plot_item_tooltips
 from settings_schema import APP_SETTINGS_SCHEMA
-from signal_filter import compile_filter
-from signal_text import signal_tooltip
 from toolbar import PlotMode
 from utils import get_icons_path, load_settings, save_settings
-
-if TYPE_CHECKING:
-    from plotter import BasePlotter
 
 # Extensions of the files opened in each application mode, in lower case. A
 # file whose extension belongs only to another mode is opened after switching
@@ -45,6 +37,9 @@ MODE_NAMES = {
     "simple_csv": "Simple CSV reader",
     "j1939_dump": "J1939 dump decoder",
 }
+
+# The message about the signals skipped by a plot is shown this long
+SKIPPED_MESSAGE_MS = 10000
 
 _FILE_TYPE_NAMES = {
     "simple_csv": "CSV",
@@ -93,253 +88,6 @@ def _accept_file_drag(event: QDropEvent) -> str | None:
     event.setDropAction(Qt.DropAction.CopyAction)
     event.accept()
     return path
-
-def _plot_item_tooltips(plotter: "BasePlotter",
-                        items: list[str]) -> dict[str, str]:
-    """
-    Gets the tooltips of the plot items 'items' of 'plotter' which have
-    metadata
-    """
-    tooltips = {}
-    for item in items:
-        tooltip = signal_tooltip(item, plotter.signal_info(item))
-        if tooltip:
-            tooltips[item] = tooltip
-    return tooltips
-
-class PlotItemList:
-    """
-    A list of items to plot
-    """
-
-    item_template = "<table width=\"100%\">" \
-                        "<tr>" \
-                            "<td align=\"left\">{item}</td>" \
-                            "<td align=\"right\"><i>{plot}</i></td>" \
-                        "</tr>" \
-                    "</table>"
-
-    def __init__(self, items: list[str], list_widget: QListWidget) -> None:
-        """
-        Constructs a list of items to plot using 'list' names and external
-        QListWidget 'list_widget'
-        """
-        self._items = {}
-        self._plots = []
-        self._lw = list_widget
-        self._filter = compile_filter("")
-        self._shown = 0
-        self.add_items(items)
-
-    @property
-    def total_count(self) -> int:
-        """
-        Gets the number of all items in the list
-        """
-        return len(self._items)
-
-    @property
-    def shown_count(self) -> int:
-        """
-        Gets the number of items matching the current filter
-        """
-        return self._shown
-
-    @property
-    def selected_count(self) -> int:
-        """
-        Gets the number of selected items, including the hidden ones
-        """
-        return len(self._lw.selectionModel().selectedIndexes())
-
-    def __apply_filter(self, items: list[str]) -> None:
-        """
-        Hides the items with names 'items' that do not match the current
-        filter and shows the others
-        """
-        for item_name in items:
-            item = self._items[item_name]
-            hidden = not self._filter(item_name)
-            if item.isHidden() != hidden:
-                item.setHidden(hidden)
-                self._shown += 1 if not hidden else -1
-
-    def __get_selected_items(self) -> list[str]:
-        """
-        Returns a list of the selected items names
-        """
-        return [item_name for item_name, item in self._items.items()
-                if item.isSelected()]
-
-    def __mark_item(self, item: str, plot: int) -> None:
-        """
-        Assigns item with name 'item' to 'plot' plot
-        """
-        self._items[item].setText(
-            self.item_template.format(item=item,
-                                      plot="[PLOT" + str(plot) + "]")
-        )
-        flags = self._items[item].flags()
-        self._items[item].setFlags(flags & ~(Qt.ItemFlag.ItemIsSelectable))
-        self._items[item].setBackground(Qt.GlobalColor.lightGray)
-        self._items[item].setSelected(False)
-
-    def __unmark_item(self, item: str) -> None:
-        """
-        Clears the plot assignment for item with name 'item'
-        """
-        self._items[item].setText(
-            self.item_template.format(item=item, plot="")
-        )
-        flags = self._items[item].flags()
-        self._items[item].setFlags(flags | Qt.ItemFlag.ItemIsSelectable)
-        self._items[item].setBackground(Qt.GlobalColor.transparent)
-
-    def selected_plots(self, mode: PlotMode) -> list[list[str]]:
-        """
-        Returns the list of selected item names grouped by separate plots
-        """
-        if mode == PlotMode.PLOTMODE_MERGED:
-            sel_items = self.__get_selected_items()
-            if sel_items:
-                return [[plot for plot in sel_items]]
-        elif mode == PlotMode.PLOTMODE_SEPARATED:
-            sel_items = self.__get_selected_items()
-            if sel_items:
-                return [[plot] for plot in sel_items]
-        else:
-            if self._plots:
-                return self._plots
-        return [[]]
-
-    def add_items(self,
-                  items: list[str],
-                  tooltips: dict[str, str] | None = None) -> None:
-        """
-        Adds the list 'list' with item names. Items present in 'tooltips' get
-        the given tooltips
-        """
-        tooltips = tooltips or {}
-        for item in items:
-            self._items[item] = QListWidgetItem(
-                self.item_template.format(item=item, plot="")
-            )
-            if item in tooltips:
-                self._items[item].setToolTip(tooltips[item])
-            self._lw.addItem(self._items[item])
-        self._shown += len(items)
-        self._lw.sortItems(order=Qt.SortOrder.AscendingOrder)
-        self.__apply_filter(items)
-
-    def set_filter(self, query: str) -> None:
-        """
-        Shows only the items whose names match 'query'. The selection and the
-        plot assignment of the hidden items are kept. The filter stays active
-        for the items added later
-        """
-        self._filter = compile_filter(query)
-        self.__apply_filter(list(self._items))
-
-    def clear_plot_assignment(self) -> None:
-        """
-        Clears the plot assignment for all items
-        """
-        for item_name in self._items:
-            self.__unmark_item(item_name)
-        self._plots.clear()
-
-    def assign_selected(self) -> None:
-        """
-        Assigns currently selected items to the next vacant plot
-        """
-        items = self.__get_selected_items()
-        if items:
-            for item in items:
-                self.__mark_item(item, len(self._plots))
-            self._plots.append(items)
-
-    def select_all(self) -> None:
-        """
-        Sets all items matching the current filter selected
-        """
-        selection = QItemSelection()
-        model = self._lw.model()
-        first = None
-        for row in range(self._lw.count() + 1):
-            if row < self._lw.count() and not self._lw.isRowHidden(row) and \
-               self._lw.item(row).flags() & Qt.ItemFlag.ItemIsSelectable:
-                if first is None:
-                    first = row
-            elif first is not None:
-                selection.select(model.index(first, 0), model.index(row - 1, 0))
-                first = None
-        self._lw.selectionModel().select(
-            selection, QItemSelectionModel.SelectionFlag.Select
-        )
-
-    def select_clear(self) -> None:
-        """
-        Resets selection for all items, including the hidden ones
-        """
-        self._lw.clearSelection()
-
-    def clear(self) -> None:
-        """
-        Deletes all items from the list
-        """
-        self._lw.clear()
-        self._items.clear()
-        self._plots.clear()
-        self._shown = 0
-
-@lru_cache(maxsize=65536)
-def _html_size(html: str) -> QSize:
-    """
-    Gets the size of the HTML text 'html' laid out in one line
-    """
-    doc = QTextDocument()
-    doc.setHtml(html)
-    doc.setTextWidth(doc.idealWidth())
-
-    # QTextDocument sizes are floats, while QSize accepts only ints
-    return QSize(ceil(doc.idealWidth()), ceil(doc.size().height()))
-
-class PlotItemDelegate(QStyledItemDelegate):
-    """
-    A HTML-based list widget item
-    """
-
-    def paint(self, painter, option, index):
-        """
-        Overrided paint() from QStyledItemDelegate
-        """
-        options = QStyleOptionViewItem(option)
-        self.initStyleOption(options, index)
-
-        painter.save()
-
-        doc = QTextDocument()
-        doc.setHtml(options.text)
-        doc.setTextWidth(options.rect.width())
-
-        options.text = ""
-        options.widget.style().drawControl(
-            QStyle.ControlElement.CE_ItemViewItem, options, painter
-        )
-
-        painter.translate(options.rect.left(), options.rect.top())
-        clip = QRectF(0, 0, options.rect.width(), options.rect.height())
-        doc.drawContents(painter, clip)
-
-        painter.restore()
-
-    def sizeHint(self, option, index): # pylint: disable=invalid-name
-        """
-        Overrided sizeHint() from QStyledItemDelegate
-        """
-        options = QStyleOptionViewItem(option)
-        self.initStyleOption(options, index)
-        return _html_size(options.text)
 
 # Public methods include the overrided Qt event handlers
 # pylint: disable-next=too-many-instance-attributes,too-many-public-methods
@@ -414,6 +162,7 @@ class MainWindow(QMainWindow):
         self._ui.actionRefresh.triggered.connect(self.file_refresh)
         self._ui.actionAbout.triggered.connect(self.about_dialog_open)
         self._ui.actionSettings.triggered.connect(self.settings_dialog_open)
+        self._ui.actionComputed.triggered.connect(self.computed_dialog_open)
         self._ui.actionSelectAll.triggered.connect(self.select_all)
         self._ui.actionSelectClear.triggered.connect(self.select_clear)
         self._ui.toolBar.plot_mode_updated.connect(self.plot_mode_updated)
@@ -479,7 +228,8 @@ class MainWindow(QMainWindow):
         if self._ready:
             plot_vars = self._plotter.plot_vars
             self._plot_items.add_items(
-                plot_vars, _plot_item_tooltips(self._plotter, plot_vars)
+                plot_vars, plot_item_tooltips(self._plotter, plot_vars),
+                [var for var in plot_vars if self._plotter.is_computed(var)]
             )
         self.__update_count()
 
@@ -526,7 +276,7 @@ class MainWindow(QMainWindow):
         if self._file:
             from import_dialog import ImportDialog
             from plotter import SimpleCsvPlotter, J1939DumpPlotter, \
-                                PlotterInitError
+                                PlotterInitError, computed_channels
 
             if self._settings["mode"] == "simple_csv":
                 try:
@@ -561,6 +311,12 @@ class MainWindow(QMainWindow):
                 except PlotterInitError as err:
                     logging.error(err, exc_info=True)
                     QMessageBox.critical(None, "Critical error", str(err))
+
+            # Computed channels are kept separately for each mode
+            if self._plotter is not None and self._plotter.is_opened:
+                self._plotter.set_computed(computed_channels(
+                    self._settings[self._settings["mode"]]["computed"]
+                ))
 
     def __save_settings(self) -> None:
         """
@@ -849,6 +605,50 @@ class MainWindow(QMainWindow):
                 self._ui.actionCloseAll.setEnabled(True)
             except PlotterPlotError:
                 pass
+            self.__show_skipped()
+
+    def __show_skipped(self) -> None:
+        """
+        Shows the signals skipped by the last plot with the reasons in the
+        status bar for SKIPPED_MESSAGE_MS
+        """
+        skipped = self._plotter.skipped
+        if skipped:
+            self._ui.statusbar.showMessage(
+                "Skipped: " + ", ".join(f"{name} ({reason})"
+                                        for name, reason in skipped),
+                SKIPPED_MESSAGE_MS
+            )
+
+    @pyqtSlot()
+    def computed_dialog_open(self) -> None:
+        """
+        Opens the dialog of the computed channels of the current mode. The
+        accepted channels are saved in the settings of the mode and applied
+        to the opened file: its list is updated as by Refresh, the filter is
+        kept
+        """
+        from computed_dialog import ComputedChannelsDialog
+        from plotter import computed_channels, computed_settings
+
+        mode = self._settings["mode"]
+        plotter = self._plotter if self._ready else None
+        dialog = ComputedChannelsDialog(
+            computed_channels(self._settings[mode]["computed"]),
+            plotter,
+            plotter.holds(self._settings["plot"]["drawstyle"])
+            if plotter else False,
+            MODE_NAMES.get(mode, mode),
+            self
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        channels = dialog.channels()
+        self._settings[mode]["computed"] = computed_settings(channels)
+        self.__save_settings()
+        if plotter is not None:
+            plotter.set_computed(channels)
+            self.__update()
 
     @pyqtSlot(dict)
     def save_panel_settings(self, panel: dict) -> None:

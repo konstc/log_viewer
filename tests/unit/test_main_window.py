@@ -50,7 +50,8 @@ def fake_plotter(plot_vars: list[str],
     """
     infos = infos or {}
     return SimpleNamespace(plot_vars=plot_vars,
-                           signal_info=lambda var: infos.get(var, SignalInfo()))
+                           signal_info=lambda var: infos.get(var, SignalInfo()),
+                           is_computed=lambda var: False, skipped=[])
 
 # pylint: disable-next=unused-argument
 def test_plot_item_list(setup_plot_item_list, qtbot):

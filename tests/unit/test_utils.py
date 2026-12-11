@@ -194,6 +194,86 @@ def test_load_settings_without_timestamp_unit():
     with pytest.raises(ValidationError):
         validate(loaded, APP_SETTINGS_SCHEMA)
 
+def shipped_settings() -> dict:
+    """
+    Gets the default settings shipped with the application
+    """
+    with open(get_default_settings_path(), "r",
+              encoding="utf-8") as settings_file:
+        return json.load(settings_file)
+
+def test_load_settings_without_computed():
+    """
+    Unit-test for load_settings with the user settings saved by a version
+    without computed channels
+
+    Step 0: Check that both modes have no computed channels by default
+    Step 1: Save the shipped default settings without "computed" of both
+        modes and with a changed delimiter as the user settings and check
+        that they are rejected by the schema
+    Step 2: Check that the loaded settings get empty lists, keep the user's
+        delimiter and pass the schema validation
+    Step 3: Save computed channels of one mode and check that the other mode
+        keeps its own empty list
+    """
+    old_settings = shipped_settings()
+    assert old_settings["simple_csv"]["computed"] == []
+    assert old_settings["j1939_dump"]["computed"] == []
+    validate(old_settings, APP_SETTINGS_SCHEMA)
+
+    del old_settings["simple_csv"]["computed"]
+    del old_settings["j1939_dump"]["computed"]
+    old_settings["simple_csv"]["delimiter"] = ","
+    save_settings(old_settings)
+    with pytest.raises(ValidationError):
+        validate(old_settings, APP_SETTINGS_SCHEMA)
+
+    loaded = load_settings()
+    assert loaded["simple_csv"]["computed"] == []
+    assert loaded["j1939_dump"]["computed"] == []
+    assert loaded["simple_csv"]["delimiter"] == ","
+    validate(loaded, APP_SETTINGS_SCHEMA)
+
+    channels = [{"name": "Speed", "expression": "{EEC1.EngineSpeed} / 60",
+                 "unit": "rps", "description": ""}]
+    old_settings["j1939_dump"]["computed"] = channels
+    save_settings(old_settings)
+    loaded = load_settings()
+    assert loaded["j1939_dump"]["computed"] == channels
+    assert loaded["simple_csv"]["computed"] == []
+    validate(loaded, APP_SETTINGS_SCHEMA)
+
+@pytest.mark.parametrize("channel, valid", [
+    ({"name": "Power", "expression": "{U} * {I}", "unit": "W",
+      "description": "Electrical power"}, True),
+    ({"name": "Motor.Power_2", "expression": "{x}"}, True),
+    ({"name": "_x", "expression": " "}, True),
+    ({"name": "1x", "expression": "{x}"}, False),
+    ({"name": "x y", "expression": "{x}"}, False),
+    ({"name": "", "expression": "{x}"}, False),
+    ({"name": "x", "expression": ""}, False),
+    ({"name": "x"}, False),
+    ({"expression": "{x}"}, False),
+    ({"name": "x", "expression": "{x}", "unit": 1}, False),
+    ({"name": "x", "expression": "{x}", "description": None}, False),
+])
+def test_computed_settings_schema(channel, valid):
+    """
+    Unit-test for the schema of computed channels
+
+    Check that a channel needs a name matching the pattern of the names and
+    a nonempty expression, the unit and the description are optional strings.
+    Both modes have the same schema
+    """
+    for mode in ("simple_csv", "j1939_dump"):
+        settings = shipped_settings()
+        settings[mode]["computed"] = [channel]
+        if valid:
+            validate(settings, APP_SETTINGS_SCHEMA)
+        else:
+            with pytest.raises(ValidationError):
+                validate(settings, APP_SETTINGS_SCHEMA)
+
 def test_get_cache_path(tmp_path, monkeypatch):
     """
     Unit-test for get_cache_path function

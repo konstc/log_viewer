@@ -1,5 +1,25 @@
 """ Application settings JSON schema """
 
+# Names of computed channels: plotter.computed.NAME_PATTERN. The plotter is not
+# imported here, it delays the application start
+COMPUTED_NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_.]*"
+
+# Computed channels of a mode: the names of the signals differ between modes
+COMPUTED_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string",
+                     "pattern": "^" + COMPUTED_NAME_PATTERN + "$"},
+            "expression": {"type": "string", "minLength": 1},
+            "unit": {"type": "string"},
+            "description": {"type": "string"}
+        },
+        "required": ["name", "expression"]
+    }
+}
+
 APP_SETTINGS_SCHEMA = {
     "type": "object",
     "properties": {
@@ -61,9 +81,11 @@ APP_SETTINGS_SCHEMA = {
                     "patternProperties": {
                         ".": {"type": "number"}
                     }
-                }
+                },
+                "computed": COMPUTED_SCHEMA
             },
-            "required": ["delimiter", "timestamp", "timestamp_unit", "scales"]
+            "required": ["delimiter", "timestamp", "timestamp_unit", "scales",
+                         "computed"]
         },
         "j1939_dump": {
             "type": "object",
@@ -71,9 +93,10 @@ APP_SETTINGS_SCHEMA = {
                 "asc_base": {"enum": ["hex", "dec"]},
                 "asc_rel_timestamp": {"type": "boolean"},
                 "db": {"type": "array", "items": {"type": "string"}
-                }
+                },
+                "computed": COMPUTED_SCHEMA
             },
-            "required": ["asc_base", "asc_rel_timestamp", "db"]
+            "required": ["asc_base", "asc_rel_timestamp", "db", "computed"]
         }
     },
     "required": ["mode", "plot"]
