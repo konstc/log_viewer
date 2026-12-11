@@ -96,6 +96,14 @@ class BasePlotter(ABC):
         return pvars
 
     @property
+    def source_vars(self) -> list[str]:
+        """
+        Returns the names of the signals of the opened file without the
+        computed channels, [] if the file is not opened
+        """
+        return self._source_vars() if self._opened else []
+
+    @property
     def skipped(self) -> list[tuple[str, str]]:
         """
         Returns the plot vars skipped by the last plot() and the reasons:
@@ -152,7 +160,7 @@ class BasePlotter(ABC):
         the signal of the file is plotted
         """
         self._computed = list(channels)
-        self._resolved = self.__resolve(self._computed)
+        self._resolved = self.resolve_computed(self._computed)
         self._cache = {}
         statuses = {name: resolution.error
                     for name, resolution in self._resolved.items()}
@@ -162,14 +170,16 @@ class BasePlotter(ABC):
                              error)
         return statuses
 
-    def __resolve(self,
-                  channels: list[ComputedChannel]) -> dict[str, Resolution]:
+    def resolve_computed(
+            self,
+            channels: Iterable[ComputedChannel]
+    ) -> dict[str, Resolution]:
         """
-        Resolves the computed 'channels' against the signals of the file. The
-        name of the timestamp column is reserved
+        Resolves the computed 'channels' against the signals of the opened
+        file without setting them (see computed.resolve()). The name of the
+        timestamp column is reserved
         """
-        sources = self._source_vars() if self._opened else []
-        return resolve(channels, sources, reserved=[self._timestamp])
+        return resolve(channels, self.source_vars, reserved=[self._timestamp])
 
     def holds(self, drawstyle: str) -> bool:
         """
@@ -241,17 +251,22 @@ class BasePlotter(ABC):
         t, y = self.__compute(var, hold, self._resolved, self._cache)
         return pd.DataFrame({self._timestamp: t, var: y})
 
-    def preview(self, channel: ComputedChannel, hold: bool) -> str:
+    def preview(self,
+                channel: ComputedChannel,
+                hold: bool,
+                channels: Iterable[ComputedChannel] | None = None) -> str:
         """
-        Computes the computed 'channel' (maybe not set yet) with the other
-        computed channels of the plotter and 'hold'. Returns the number of
-        samples and the time range or the error
+        Computes the computed 'channel' (maybe not set yet) with 'hold'. It
+        may refer to the other computed 'channels', to the set ones if None:
+        a channel with its name is replaced. Returns the number of samples and
+        the time range or the error
         """
         if not self._opened:
             return "Error: no file opened"
-        channels = [other for other in self._computed
+        channels = [other for other in
+                    (self._computed if channels is None else channels)
                     if other.name != channel.name] + [channel]
-        resolved = self.__resolve(channels)
+        resolved = self.resolve_computed(channels)
         error = resolved[channel.name].error
         if error is not None:
             return "Error: " + error
